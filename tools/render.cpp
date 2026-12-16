@@ -17,6 +17,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <set>
 
 namespace {
@@ -55,6 +56,10 @@ void setParam(JazzsterProcessor& p, const char* id, float value) {
 
 }  // namespace
 
+// The processor holds large fixed buffers so the audio thread never allocates. Hosts create it on the heap;
+// do the same here, or six of them as locals overflow the 1 MB main-thread stack Windows gives a program.
+std::unique_ptr<JazzsterProcessor> makeProcessor() { return std::make_unique<JazzsterProcessor>(); }
+
 int main(int argc, char** argv) {
     juce::ScopedJuceInitialiser_GUI gui;
 
@@ -62,7 +67,9 @@ int main(int argc, char** argv) {
                                        : juce::File::getCurrentWorkingDirectory();
     outDir.createDirectory();
 
-    JazzsterProcessor proc;
+    auto procOwner = makeProcessor();
+
+    auto& proc = *procOwner;
     proc.setPlayConfigDetails(0, 2, kRate, kBlock);
     setParam(proc, ParamIDs::cascade, 60.0f);
     proc.prepareToPlay(kRate, kBlock);
@@ -126,7 +133,7 @@ int main(int argc, char** argv) {
     // ---- Checks
     int failures = 0;
     auto check = [&](bool ok, const juce::String& what) {
-        std::cout << (ok ? "  ok    " : "  FAIL  ") << what << "\n";
+        std::cout << (ok ? "  ok    " : "  FAIL  ") << what << std::endl;  // flushed: survives a crash
         if (!ok) {
             ++failures;
             checkreport::annotate("error", "jazzster_render", what);
@@ -182,7 +189,9 @@ int main(int argc, char** argv) {
         juce::MemoryBlock saved;
         proc.getStateInformation(saved);
 
-        JazzsterProcessor restored;
+        auto restoredOwner = makeProcessor();
+
+        auto& restored = *restoredOwner;
         restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
         auto value = [&](const char* id) {
             auto* param = restored.parameters().getParameter(id);
@@ -242,7 +251,8 @@ int main(int argc, char** argv) {
         dragFile.deleteFile();
 
         // Free-running take (no host transport): starts at its first note.
-        JazzsterProcessor solo;
+        auto soloOwner = makeProcessor();
+        auto& solo = *soloOwner;
         solo.setPlayConfigDetails(0, 2, kRate, kBlock);
         solo.prepareToPlay(kRate, kBlock);
         solo.startRecording();
@@ -285,7 +295,9 @@ int main(int argc, char** argv) {
         check(loaded.size() == 1 && loaded[0].name == mine.name && loaded[0].layout == mine.layout && !loaded[0].factory,
               "loads the user preset back");
 
-        JazzsterProcessor other;
+        auto otherOwner = makeProcessor();
+
+        auto& other = *otherOwner;
         other.setPlayConfigDetails(0, 2, kRate, kBlock);
         other.prepareToPlay(kRate, kBlock);
         other.applyPreset(presets::factory()[1]);  // Evans Ballad
@@ -393,7 +405,8 @@ int main(int argc, char** argv) {
 
         juce::MemoryBlock saved;
         proc.getStateInformation(saved);
-        JazzsterProcessor restored;
+        auto restoredOwner = makeProcessor();
+        auto& restored = *restoredOwner;
         restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
         check(restored.paletteLayout() == layout, "state keeps the edited palette");
         check(restored.hasCustomVoicingLibrary() && restored.voicingLibrary().name == "Test library",
@@ -454,7 +467,8 @@ int main(int argc, char** argv) {
 
         juce::MemoryBlock saved;
         proc.getStateInformation(saved);
-        JazzsterProcessor restored;
+        auto restoredOwner = makeProcessor();
+        auto& restored = *restoredOwner;
         restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
         std::unique_ptr<juce::AudioProcessorEditor> reopened(restored.createEditor());
         check(reopened->getWidth() == editor->getWidth(), "the editor reopens at the saved size");
