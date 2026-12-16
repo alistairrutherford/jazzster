@@ -140,7 +140,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout JazzsterProcessor::createLay
     cascadeRange.setSkewForCentre(120.0f);
     layout.add(std::make_unique<AudioParameterFloat>(
         ParameterID{ParamIDs::cascade, 1}, "Cascade", cascadeRange, 0.0f,
-        AudioParameterFloatAttributes().withLabel("ms").withStringFromValueFunction(
+        AudioParameterFloatAttributes().withStringFromValueFunction(  // units are in the text: no label
             [](float v, int) { return v < 0.5f ? String("Block") : String(roundToInt(v)) + " ms"; })));
 
     layout.add(std::make_unique<AudioParameterChoice>(ParameterID{ParamIDs::cascadeDirection, 1}, "Cascade Direction",
@@ -163,7 +163,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout JazzsterProcessor::createLay
                                                      NormalisableRange<float>(0.0f, 1.0f), 0.25f, percent));
     layout.add(std::make_unique<AudioParameterFloat>(ParameterID{ParamIDs::volume, 1}, "Volume",
                                                      NormalisableRange<float>(-24.0f, 6.0f, 0.1f), 0.0f,
-                                                     AudioParameterFloatAttributes().withLabel("dB").withStringFromValueFunction(
+                                                     AudioParameterFloatAttributes().withStringFromValueFunction(
                                                          [](float v, int) { return String(v, 1) + " dB"; })));
     return layout;
 }
@@ -185,6 +185,7 @@ void JazzsterProcessor::prepareToPlay(double sampleRate, int) {
     gain.reset(sampleRate, 0.05);
     gain.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(volumeParam->load()));
     outMidi.ensureSize(8192);
+    wasBypassed = false;
     inputKeyboard.reset();
     outputKeyboard.reset();
 }
@@ -212,8 +213,29 @@ void JazzsterProcessor::updateEngineParams() {
     gain.setTargetValue(juce::Decibels::decibelsToGain(volumeParam->load()));
 }
 
+void JazzsterProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
+    buffer.clear();
+    recorder.beginBlock(hostTiming(), getSampleRate());
+    if (!wasBypassed) {
+        // Keys released while bypassed never reach the engine, so end everything now rather than
+        // leave chords hanging when the bypass is lifted.
+        wasBypassed = true;
+        engineOutput.clear();
+        chordEngine.reset(&engineOutput);
+        for (const auto& e : engineOutput) {
+            midi.addEvent(juce::MidiMessage::noteOff((e.status & 0x0F) + 1, e.data1), 0);
+            recorder.record(0, e.status, e.data1, 0);
+        }
+        synth.allNotesOff(0, false);
+        outputKeyboard.reset();
+        reverb.reset();
+    }
+    recorder.endBlock(buffer.getNumSamples());
+}
+
 void JazzsterProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
     juce::ScopedNoDenormals noDenormals;
+    wasBypassed = false;
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
 
@@ -279,6 +301,8 @@ void JazzsterProcessor::getStateInformation(juce::MemoryBlock& destData) {
     for (int s = 0; s < chordcore::kNumSlots; ++s) variations.add(juce::String(chordEngine.variation(s)));
     state.setProperty("variations", variations.joinIntoString(","), nullptr);
     state.setProperty("uiScale", uiScale, nullptr);
+    // Bump when the format changes in a way older versions can't read; loading is best-effort either way.
+    state.setProperty("stateVersion", kStateVersion, nullptr);
 
     juce::StringArray slotNotes;
     for (int s = 0; s < chordcore::kNumSlots; ++s) slotNotes.add(juce::String(chordEngine.slotNote(s)));
@@ -297,6 +321,8 @@ void JazzsterProcessor::setStateInformation(const void* data, int sizeInBytes) {
     if (xml == nullptr || !xml->hasTagName(apvts.state.getType())) return;
 
     auto state = juce::ValueTree::fromXml(*xml);
+    // Version 1 is the only format so far. Anything unknown (e.g. from a newer version) is ignored.
+    state.removeProperty("stateVersion", nullptr);
     const auto variations = juce::StringArray::fromTokens(state.getProperty("variations").toString(), ",", "");
     for (int s = 0; s < juce::jmin(variations.size(), chordcore::kNumSlots); ++s)
         chordEngine.setVariation(s, variations[s].getIntValue());
@@ -326,7 +352,7 @@ void JazzsterProcessor::setStateInformation(const void* data, int sizeInBytes) {
     currentPresetName = state.getProperty("presetName", "Standard").toString();
     setEditorScale(static_cast<float>(state.getProperty("uiScale", 1.0f)));
     presetModified = static_cast<bool>(state.getProperty("presetModified", false));
-    for (const char* prop : {"palette", "voicingLibrary", "presetName", "presetModified"}) state.removeProperty(prop, nullptr);
+    for (const char* prop : {"palette", "voicingLibrary", "presetName", "presetModified", "uiScale"}) state.removeProperty(prop, nullptr);
 
     apvts.replaceState(state);
     publishPalette();

@@ -141,6 +141,7 @@ private:
     void revoiceSlot(int slot, int pos, EventList& out);
     void releaseChord(int triggerNote, int pos, EventList& out);
     void releaseAll(int pos, EventList& out);
+    void endKey(int channel, int note, int pos, EventList& out);
     void flushPendingBefore(std::int64_t time, EventList& out);
     void addPending(const Pending& p, int pos, EventList& out);
     void removePendingFor(int triggerNote);
@@ -175,6 +176,9 @@ private:
     // How many sources are holding each output note, per channel. Lets two chords share a pitch
     // without the first release cutting off the second.
     std::array<std::array<std::uint8_t, 128>, 16> soundingCount_{};
+    // Notes passed straight through, by input channel and key: their note-offs pass through too,
+    // even if the key became a chord or variation key while it was held.
+    std::array<std::array<std::uint8_t, 128>, 16> passedThrough_{};
 };
 
 }  // namespace chordcore

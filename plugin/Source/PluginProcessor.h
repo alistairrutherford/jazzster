@@ -29,6 +29,9 @@ inline constexpr const char* volume = "volume";
  */
 class JazzsterProcessor : public juce::AudioProcessor, private juce::Timer {
 public:
+    /** Version of the saved-state format (1 = Jazzster 1.0). */
+    static constexpr int kStateVersion = 1;
+
     JazzsterProcessor();
     ~JazzsterProcessor() override { stopTimer(); }
 
@@ -36,7 +39,10 @@ public:
     void releaseResources() override {}
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    /** Bypassed: silent, MIDI passes through, and anything Jazzster was playing is ended. */
+    void processBlockBypassed(juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
+    using AudioProcessor::processBlockBypassed;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -121,11 +127,13 @@ private:
     chordcore::EventList engineOutput;
     juce::MidiBuffer outMidi;
 
+    bool wasBypassed = false;  // audio thread only
+
     chordcore::TakeRecorder recorder;
     chordcore::Take take;
     float uiScale = 1.0f;
 
-    juce::Synthesiser synth;
+    PianoSynthesiser synth;
     juce::Reverb reverb;
     juce::SmoothedValue<float> gain;
 

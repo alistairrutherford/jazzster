@@ -111,3 +111,33 @@ void PianoVoice::renderNextBlock(juce::AudioBuffer<float>& output, int startSamp
         numActivePartials = 0;
     }
 }
+
+// ---------------------------------------------------------------------------------------------- PianoSynthesiser
+
+juce::SynthesiserVoice* PianoSynthesiser::findVoiceToSteal(juce::SynthesiserSound* sound, int, int midiNoteNumber) const {
+    // The lowest and highest notes still held (by a key or the pedal) are protected.
+    juce::SynthesiserVoice* low = nullptr;
+    juce::SynthesiserVoice* top = nullptr;
+    for (auto* voice : voices) {
+        if (!voice->canPlaySound(sound) || voice->isPlayingButReleased()) continue;
+        const int note = voice->getCurrentlyPlayingNote();
+        if (low == nullptr || note < low->getCurrentlyPlayingNote()) low = voice;
+        if (top == nullptr || note > top->getCurrentlyPlayingNote()) top = voice;
+    }
+    if (top == low) top = nullptr;
+
+    auto oldestWhere = [&](auto&& accept) -> juce::SynthesiserVoice* {
+        juce::SynthesiserVoice* oldest = nullptr;
+        for (auto* voice : voices)
+            if (voice->canPlaySound(sound) && accept(voice) && (oldest == nullptr || voice->wasStartedBefore(*oldest)))
+                oldest = voice;
+        return oldest;
+    };
+    auto unprotected = [&](const juce::SynthesiserVoice* v) { return v != low && v != top; };
+
+    if (auto* v = oldestWhere([&](auto* voice) { return voice->getCurrentlyPlayingNote() == midiNoteNumber; })) return v;
+    if (auto* v = oldestWhere([&](auto* voice) { return unprotected(voice) && voice->isPlayingButReleased(); })) return v;
+    if (auto* v = oldestWhere([&](auto* voice) { return unprotected(voice) && !voice->isKeyDown(); })) return v;
+    if (auto* v = oldestWhere(unprotected)) return v;
+    return top != nullptr ? top : low;
+}

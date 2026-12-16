@@ -47,3 +47,14 @@ private:
     bool releasing = false;
     float panLeft = 0.7f, panRight = 0.7f;
 };
+
+/**
+ * juce::Synthesiser with voice stealing that never allocates. (JUCE's own rebuilds a list of voices
+ * on every steal, which allocates on the audio thread.) Same rules: steal the oldest voice playing
+ * the same pitch, then the oldest released voice, then the oldest with no key down, then the oldest,
+ * always protecting the lowest and highest held notes where possible.
+ */
+class PianoSynthesiser : public juce::Synthesiser {
+protected:
+    juce::SynthesiserVoice* findVoiceToSteal(juce::SynthesiserSound* sound, int midiChannel, int midiNoteNumber) const override;
+};

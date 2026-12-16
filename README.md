@@ -3,7 +3,7 @@
 A playable jazz-chord instrument plugin (VST3 / AU / Standalone). Each key plays a full, voiced jazz chord in the
 key you choose. See [PLAN.md](PLAN.md) for the full roadmap.
 
-## Status: milestone 4
+## Status: 1.0 release candidate (milestone 5)
 
 - 22-pad chord palette per key: 7 diatonic, 4 borrowed, 7 colour and 4 secondary-dominant chords.
 - 4 voicing variations per chord, all placed around middle C so any chord can follow any other.
@@ -29,6 +29,9 @@ key you choose. See [PLAN.md](PLAN.md) for the full roadmap.
   follows its tempo and keeps its place in the bar; otherwise it starts at the first note. Takes are rounded up
   to whole bars.
 - **Resizable window:** drag the bottom-right corner (60% to 200%). The size is saved with your project.
+- **Host-safe:** no memory allocation on the audio thread, and no stuck notes. That holds when keys are remapped
+  mid-chord, when the same key arrives from the host and the UI at once, and when the plugin is bypassed while
+  chords are held. Damaged saved state loads safely.
 - A built-in synthesised piano with reverb, plus MIDI out for DAWs that can record a plugin's MIDI. In DAWs that
   can't (e.g. Ableton Live), use Record and drag the take into a MIDI track.
 - The built-in voicings are still a **generated starter set**: textbook jazz shapes with humanised velocity and
@@ -105,6 +108,54 @@ cmake -S . -B build/plugin -G Ninja -DCMAKE_BUILD_TYPE=Release -DJAZZSTER_BUILD_
 
 The standalone app is at `build/plugin/plugin/Jazzster_artefacts/Release/Standalone/Jazzster.app`.
 
+## Checks
+
+Run these before a release. All of them pass on the current code.
+
+| Check | How |
+|---|---|
+| Unit tests (78) | `./build/tests/tests/chordcore_tests` |
+| Render + round trips | `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render` |
+| Real-time safety, CPU, robustness | `build/plugin/tools/jazzster_stress_artefacts/Release/jazzster_stress` (add `--quick` for a short run) |
+| pluginval, strictness 10 | `pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/Jazzster.vst3` (and the `.component`) |
+| Apple's AU validation | `auval -v aumu Jzcp Jzst` |
+
+`jazzster_stress` plays dense random MIDI at 44.1 to 192 kHz with block sizes from 1 to 2048 samples, some of them
+changing every block. While it plays, a second thread edits the palette, presets, key map, voicing library and
+recording, as the UI would. It fails on any heap allocation on the audio thread, any note left sounding, or bad
+audio. It also measures CPU and checks bypass, 300 corrupt saved states and odd block layouts.
+For data races, build it with `-fsanitize=thread` in a separate build folder and run it with
+`JAZZSTER_STRESS_CHILD=1` (the allocation counter can't run under ThreadSanitizer).
+
+Measured on an M3: about 3.4% of one core at 48 kHz / 512 samples, and 6.7% at 96 kHz / 64 samples.
+
+## Release
+
+```bash
+scripts/package-macos.sh
+```
+
+This builds a universal (Apple silicon + Intel) release, then writes `dist/Jazzster-<version>-macOS.pkg` (installs
+the AU, VST3 and app for all users) and a `.zip` of the same bundles. Without signing identities the bundles are
+ad-hoc signed, which is fine on your own Mac but blocked by Gatekeeper on others. To sign and notarise, you need an
+Apple Developer account:
+
+```bash
+xcrun notarytool store-credentials jazzster-notary --apple-id <you@example.com> --team-id <TEAMID>
+```
+
+```bash
+DEVELOPER_ID_APP="Developer ID Application: <Name> (<TEAMID>)" DEVELOPER_ID_INSTALLER="Developer ID Installer: <Name> (<TEAMID>)" NOTARY_PROFILE=jazzster-notary scripts/package-macos.sh
+```
+
+**Windows:** `installer/windows/Jazzster.iss` (Inno Setup) installs the VST3 and the standalone app. The GitHub
+Actions workflow (`.github/workflows/build.yml`) builds and tests on macOS and Windows, runs pluginval at
+strictness 10, and uploads both installers. The Windows build hasn't been run yet: the first CI run will be its
+first compile.
+
+**Licensing:** JUCE 9 is dual-licensed (AGPLv3 or a commercial JUCE licence). Releasing Jazzster as closed-source
+needs a commercial JUCE licence; open-source under the AGPL does not.
+
 ## Layout
 
 - `chordcore/`: pure C++ music theory, voicing library, palette, key-change suggestions, real-time chord engine and
@@ -118,4 +169,6 @@ The standalone app is at `build/plugin/plugin/Jazzster_artefacts/Release/Standal
   (the window at 150%). Run it with
   `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render`.
 - `tools/voicings.cpp`: the voicing-library tool described above.
+- `tools/stress.cpp`, `tools/allochook.c`: the real-time and robustness checks (macOS only).
+- `scripts/package-macos.sh`, `installer/windows/`, `.github/workflows/`: release packaging and CI.
 # jazzster

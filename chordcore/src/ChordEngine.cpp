@@ -59,6 +59,7 @@ void ChordEngine::reset(EventList* out) {
                 if (soundingCount_[idx(ch)][idx(note)] > 0) out->push(MidiEvent::noteOff(0, ch, note));
     }
     for (auto& ch : soundingCount_) ch.fill(0);
+    for (auto& ch : passedThrough_) ch.fill(0);
     for (auto& h : held_) h = HeldChord{};
     numPending_ = 0;
     blockStart_ = 0;
@@ -158,6 +159,9 @@ void ChordEngine::handle(const MidiEvent& e, int pos, EventList& out) {
     const int note = e.data1;
 
     if (e.isNoteOn()) {
+        // A key pressed again while already down (e.g. from the host and from a click on the UI at once)
+        // first ends what it was doing, so each key does one thing at a time and one note-off ends it.
+        endKey(e.channel(), note, pos, out);
         if (const int learn = learnSlot_.exchange(-1, std::memory_order_relaxed); learn >= 0) {
             setSlotNote(learn, note);  // the learning key press makes no sound
             return;
@@ -174,18 +178,25 @@ void ChordEngine::handle(const MidiEvent& e, int pos, EventList& out) {
             revoiceSlot(slot, pos, out);
             return;
         }
+        auto& passed = passedThrough_[idx(e.channel())][idx(note)];
+        if (passed < 255) ++passed;
         outNoteOn(e.channel(), note, e.data2, pos, out);
         return;
     }
 
     if (e.isNoteOff()) {
-        // Release by what was started on this key, even if the mapping changed while it was held.
-        if (held_[idx(note)].active) {
+        // Release by what the key started when it went down, even if the key map changed since.
+        if (held_[idx(note)].active && held_[idx(note)].channel == e.channel()) {
             releaseChord(note, pos, out);
             return;
         }
-        if (slotForNote(note) >= 0 || variationForNote(note) >= 0) return;
-        outNoteOff(e.channel(), note, pos, out);
+        if (auto& passed = passedThrough_[idx(e.channel())][idx(note)]; passed > 0) {
+            --passed;
+            outNoteOff(e.channel(), note, pos, out);
+            return;
+        }
+        if (held_[idx(note)].active) releaseChord(note, pos, out);  // note-off on another channel
+        // Otherwise a variation key, a learning press or an empty pad: nothing to release.
         return;
     }
 
@@ -289,6 +300,11 @@ void ChordEngine::releaseChord(int triggerNote, int pos, EventList& out) {
 
     h = HeldChord{};
     updateHeldMask();
+}
+
+void ChordEngine::endKey(int channel, int note, int pos, EventList& out) {
+    if (held_[idx(note)].active && held_[idx(note)].channel == channel) releaseChord(note, pos, out);
+    for (auto& passed = passedThrough_[idx(channel)][idx(note)]; passed > 0; --passed) outNoteOff(channel, note, pos, out);
 }
 
 void ChordEngine::releaseAll(int pos, EventList& out) {
