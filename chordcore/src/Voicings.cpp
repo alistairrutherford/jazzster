@@ -86,8 +86,8 @@ double jitter(int a, int b, int c) {
 
 Voicing humanise(const Template& t, int family, int variation) {
     Voicing v;
-    v.name = t.name;
-    v.style = t.style;
+    copyText(v.name, t.name);
+    copyText(v.style, t.style);
     v.numNotes = static_cast<int>(std::min<std::size_t>(t.intervals.size(), kMaxVoicingNotes));
 
     int i = 0;
@@ -109,20 +109,99 @@ Voicing humanise(const Template& t, int family, int variation) {
     return v;
 }
 
-std::array<VoicingSet, numQualities> buildLibrary() {
-    std::array<VoicingSet, numQualities> lib{};
-    for (int f = 0; f < numQualities; ++f)
-        for (int v = 0; v < kVariationsPerChord; ++v)
-            lib[static_cast<std::size_t>(f)][static_cast<std::size_t>(v)] =
-                humanise(kTemplates[static_cast<std::size_t>(f)][static_cast<std::size_t>(v)], f, v);
-    return lib;
-}
+struct QualityInfo {
+    Quality quality;
+    const char* key;
+    const char* display;
+};
+
+constexpr std::array<QualityInfo, numQualities> kQualityInfo{{
+    {Quality::Maj7, "maj7", "Major 7"},
+    {Quality::SixNine, "6/9", "Major 6/9"},
+    {Quality::Maj7Sharp11, "maj7#11", "Major 7 #11 (Lydian)"},
+    {Quality::Min7, "m7", "Minor 7"},
+    {Quality::Min11, "m11", "Minor 11"},
+    {Quality::Dom9, "9", "Dominant 9"},
+    {Quality::Dom13, "13", "Dominant 13"},
+    {Quality::Dom7b9, "7b9", "Dominant 7 b9"},
+    {Quality::Dom7Alt, "7alt", "Dominant 7 altered"},
+    {Quality::Sus, "sus", "Suspended (9sus4)"},
+    {Quality::Min7b5, "m7b5", "Half-diminished (m7b5)"},
+}};
 
 }  // namespace
 
-const VoicingSet& voicingsFor(Quality quality) {
-    static const std::array<VoicingSet, numQualities> library = buildLibrary();
-    return library[static_cast<std::size_t>(quality)];
+void Voicing::normalise() {
+    numNotes = std::clamp(numNotes, 0, kMaxVoicingNotes);
+    std::sort(notes.begin(), notes.begin() + numNotes,
+              [](const VoicingNote& a, const VoicingNote& b) { return a.interval < b.interval; });
+    int kept = 0;
+    for (int i = 0; i < numNotes; ++i) {
+        VoicingNote n = notes[static_cast<std::size_t>(i)];
+        if (kept > 0 && notes[static_cast<std::size_t>(kept - 1)].interval == n.interval) continue;
+        n.interval = std::clamp(n.interval, -24, 60);
+        n.velocity = std::clamp(n.velocity, 1, 127);
+        n.onsetMs = std::clamp(n.onsetMs, 0, 100);
+        notes[static_cast<std::size_t>(kept++)] = n;
+    }
+    numNotes = kept;
+    name.back() = '\0';
+    style.back() = '\0';
+}
+
+const char* qualityKey(Quality q) { return kQualityInfo[static_cast<std::size_t>(q)].key; }
+
+const char* qualityDisplayName(Quality q) { return kQualityInfo[static_cast<std::size_t>(q)].display; }
+
+bool qualityFromKey(std::string_view key, Quality& out) {
+    for (const auto& info : kQualityInfo)
+        if (key == info.key) {
+            out = info.quality;
+            return true;
+        }
+    return false;
+}
+
+const VoicingLibrary& VoicingLibrary::builtIn() {
+    static const VoicingLibrary library = [] {
+        VoicingLibrary lib;
+        for (int f = 0; f < numQualities; ++f)
+            for (int v = 0; v < kVariationsPerChord; ++v)
+                lib.add(static_cast<Quality>(f),
+                        humanise(kTemplates[static_cast<std::size_t>(f)][static_cast<std::size_t>(v)], f, v));
+        return lib;
+    }();
+    return library;
+}
+
+const Voicing& VoicingLibrary::voicing(Quality q, int index) const {
+    const auto& fam = family(q);
+    const int size = static_cast<int>(fam.size());
+    return fam[static_cast<std::size_t>(((index % size) + size) % size)];
+}
+
+void VoicingLibrary::add(Quality q, Voicing v) {
+    v.normalise();
+    if (v.numNotes > 0) families_[static_cast<std::size_t>(q)].push_back(v);
+}
+
+void VoicingLibrary::fillMissingFromBuiltIn() {
+    for (int f = 0; f < numQualities; ++f) {
+        auto& fam = families_[static_cast<std::size_t>(f)];
+        if (fam.empty()) fam = builtIn().family(static_cast<Quality>(f));
+    }
+}
+
+bool VoicingLibrary::isComplete() const {
+    for (const auto& fam : families_)
+        if (fam.empty()) return false;
+    return true;
+}
+
+int VoicingLibrary::totalVoicings() const {
+    int total = 0;
+    for (const auto& fam : families_) total += static_cast<int>(fam.size());
+    return total;
 }
 
 }  // namespace chordcore

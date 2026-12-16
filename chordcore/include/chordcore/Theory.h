@@ -39,6 +39,8 @@ struct Key {
 struct Degree {
     int step = 0;
     int alteration = 0;
+
+    bool operator==(const Degree&) const = default;
 };
 
 /** Spells the root of a degree in a key, e.g. bVII of Ab major -> Gb (not F#). */

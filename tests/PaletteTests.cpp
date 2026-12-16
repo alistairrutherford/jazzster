@@ -9,9 +9,10 @@ using namespace chordcore;
 
 TEST_CASE("Every voicing is well formed") {
     for (int q = 0; q < numQualities; ++q) {
-        const auto& set = voicingsFor(static_cast<Quality>(q));
+        const auto& set = VoicingLibrary::builtIn().family(static_cast<Quality>(q));
+        REQUIRE(set.size() == kVariationsPerChord);
         for (const auto& v : set) {
-            INFO("quality " << q << " voicing " << v.style);
+            INFO("quality " << q << " voicing " << v.style.data());
             REQUIRE(v.numNotes >= 4);
             REQUIRE(v.numNotes <= kMaxVoicingNotes);
             CHECK(v.notes[0].interval == 0);  // root in the bass
@@ -35,19 +36,19 @@ TEST_CASE("Voicings contain the defining tones of their family") {
             if (v.notes[i].interval % 12 == pc) return true;
         return false;
     };
-    for (const auto& v : voicingsFor(Quality::Maj7)) CHECK(hasPc(v, 11));
-    for (const auto& v : voicingsFor(Quality::Min7)) {
+    for (const auto& v : VoicingLibrary::builtIn().family(Quality::Maj7)) CHECK(hasPc(v, 11));
+    for (const auto& v : VoicingLibrary::builtIn().family(Quality::Min7)) {
         CHECK(hasPc(v, 3));
         CHECK(hasPc(v, 10));
     }
-    for (const auto& v : voicingsFor(Quality::Dom13)) {
+    for (const auto& v : VoicingLibrary::builtIn().family(Quality::Dom13)) {
         CHECK(hasPc(v, 4));
         CHECK(hasPc(v, 10));
         CHECK(hasPc(v, 9));
     }
-    for (const auto& v : voicingsFor(Quality::Dom7b9)) CHECK(hasPc(v, 1));
-    for (const auto& v : voicingsFor(Quality::Min7b5)) CHECK(hasPc(v, 6));
-    for (const auto& v : voicingsFor(Quality::Sus)) CHECK_FALSE(hasPc(v, 4));  // no major 3rd in a sus chord
+    for (const auto& v : VoicingLibrary::builtIn().family(Quality::Dom7b9)) CHECK(hasPc(v, 1));
+    for (const auto& v : VoicingLibrary::builtIn().family(Quality::Min7b5)) CHECK(hasPc(v, 6));
+    for (const auto& v : VoicingLibrary::builtIn().family(Quality::Sus)) CHECK_FALSE(hasPc(v, 4));  // no major 3rd in a sus chord
 }
 
 TEST_CASE("Palette resolves every slot in every key to a playable register") {

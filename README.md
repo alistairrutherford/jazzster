@@ -3,20 +3,64 @@
 A playable jazz-chord instrument plugin (VST3 / AU / Standalone). Each key plays a full, voiced jazz chord in the
 key you choose. See [PLAN.md](PLAN.md) for the full roadmap.
 
-## Status: milestone 2
+## Status: milestone 3
 
 - 22-pad chord palette per key: 7 diatonic, 4 borrowed, 7 colour and 4 secondary-dominant chords.
-- 4 voicing variations per chord. That is 1,056 voicings across 12 keys, all placed around middle C so any
-  chord can follow any other.
+- 4 voicing variations per chord, all placed around middle C so any chord can follow any other.
 - **Cascade** (roll/strum) with **Direction** (up, down, or alternate like a strum) and **Curve** (the roll
   speeds up or slows down). **Humanize** (performed timing and velocity) and **Touch** (velocity sensitivity).
-- **Variations:** click a pad's dots, right-click a pad for a menu, use the < > arrows, the variation keys, or
-  the **mod wheel** (4 zones; moving it re-voices a held chord). Changing a held chord's variation re-voices it.
-- **Key map:** the **Layout** menu puts the chords from C1, C2 or C3. **Learn keys** moves any chord to any key:
-  click a pad, then press a key. The map and variations are saved with your project.
+- **Variations:** click a pad's dots, use the < > arrows, the variation keys, or the **mod wheel** (4 zones;
+  moving it re-voices a held chord). Changing a held chord's variation re-voices it.
+- **Edit the palette:** right-click a pad to change its chord (any of 12 roots x 11 chord types), pick which
+  voicing each variation uses, move it up or down an octave, make it softer or louder, restore it, or clear it.
+  Click an empty pad to add a chord. Drag a pad onto another to swap them.
+- **Presets:** 4 factory presets (Standard, Evans Ballad, Neo-Soul, Modal Quartal). **Save** stores the palette,
+  voicing choices, key and playing controls as a `.jazzster` file in
+  `~/Library/Application Support/Jazzster/Presets`. The preset name shows `*` once you change something.
+- **Suggested key changes:** play a chord and up to 4 cards show keys it leads to (the chord is the V of the
+  new key, a tritone sub into it, or a pivot chord it shares). Click a card to change key.
+- **Settings menu:** put the chords from C1, C2 or C3, reset variations, restore the standard palette, and load,
+  export or drop a **voicing library** (JSON). A loaded library is saved with your project.
+- **Learn keys** moves any chord to any key: click a pad, then press a key. The map, palette and variations are
+  saved with your project.
 - A built-in synthesised piano with reverb, plus MIDI out for DAWs that can record a plugin's MIDI.
-- The voicings are a **generated starter set**: textbook jazz shapes with humanised velocity and timing.
-  Recorded performances replace them in milestone 3.
+- The built-in voicings are still a **generated starter set**: textbook jazz shapes with humanised velocity and
+  timing. Record your own with the voicing tool below and load them from the Settings menu.
+
+## Recording your own voicings
+
+`jazzster_voicings` turns a MIDI recording of a pianist into a voicing library:
+
+```bash
+V=build/plugin/tools/jazzster_voicings_artefacts/Release/jazzster_voicings
+```
+
+1. Write a take sheet, then edit the names and styles to match what you'll play:
+
+   ```bash
+   $V template takes.txt
+   ```
+
+   Each line is `<family> <root> <name> | <style>`, e.g. `13 G 13 | Shell + 3-13-9`. Families: maj7 6/9 maj7#11
+   m7 m11 9 13 7b9 7alt sus m7b5. Any root works; voicings are stored relative to it.
+2. Record the chords in the sheet's order into a MIDI file, lifting every key between chords. The pedal is
+   ignored. Per-note velocity and timing spread are kept.
+3. Import the recording. Recorded families replace the generated ones; add `--append` to keep both, or
+   `--base lib.json` to build on an earlier library:
+
+   ```bash
+   $V import session.mid takes.txt my-voicings.json --name "My voicings"
+   ```
+
+4. Check how smoothly the voicings lead into the rest of the palette (the furthest ones are listed):
+
+   ```bash
+   $V check my-voicings.json
+   ```
+
+5. In the plugin, open **Settings > Load voicing library...** and choose the file.
+
+`$V export-builtin builtin.json` writes the generated set in the same format, to edit by hand.
 
 ## Keyboard layout (default)
 
@@ -57,9 +101,11 @@ The standalone app is at `build/plugin/plugin/Jazzster_artefacts/Release/Standal
 ## Layout
 
 - `chordcore/`: pure C++ music theory, voicing library, palette and real-time chord engine (no JUCE).
-- `plugin/`: the JUCE plugin: processor, synthesised piano, editor.
+- `plugin/`: the JUCE plugin: processor, synthesised piano, editor, presets, library files and recording import.
 - `tests/`: Catch2 tests for chordcore.
 - `tools/render.cpp`: headless smoke test. It plays a ii-V-I-vi through the real processor, checks the audio and
-  MIDI out, and writes `render.wav`, `render.mid` and `editor.png`. Run it with
+  MIDI out, the state, preset and voicing-library round trips and the recording import, and writes `render.wav`,
+  `render.mid` and `editor.png`. Run it with
   `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render`.
+- `tools/voicings.cpp`: the voicing-library tool described above.
 # jazzster

@@ -1,5 +1,6 @@
 #include "PluginProcessor.h"
 
+#include "LibraryIO.h"
 #include "PluginEditor.h"
 
 namespace {
@@ -23,6 +24,73 @@ JazzsterProcessor::JazzsterProcessor()
     synth.addSound(new PianoSound());
 
     chordEngine.setKey(currentKeyIndex());
+    publishPalette();
+}
+
+void JazzsterProcessor::setParameterValue(const char* id, float value) {
+    if (auto* param = apvts.getParameter(id)) param->setValueNotifyingHost(param->convertTo0to1(value));
+}
+
+void JazzsterProcessor::publishPalette() {
+    chordEngine.setPalette(chordcore::Palette(layout, *library, currentKeyIndex()));
+    ++version;
+}
+
+void JazzsterProcessor::setPaletteLayout(const chordcore::PaletteLayout& newLayout) {
+    if (newLayout == layout) return;
+    layout = newLayout;
+    presetModified = true;
+    publishPalette();
+}
+
+bool JazzsterProcessor::loadVoicingLibrary(const juce::String& json, juce::String& error) {
+    auto lib = std::make_unique<chordcore::VoicingLibrary>();
+    if (!jazzio::libraryFromJson(json, *lib, error)) return false;
+    library = lib.get();
+    loadedLibraries.push_back(std::move(lib));
+    customLibraryJson = json;
+    publishPalette();
+    return true;
+}
+
+void JazzsterProcessor::useBuiltInVoicings() {
+    library = &chordcore::VoicingLibrary::builtIn();
+    customLibraryJson.clear();
+    publishPalette();
+}
+
+Preset JazzsterProcessor::currentSettingsAsPreset(const juce::String& name) const {
+    Preset p;
+    p.name = name;
+    p.layout = layout;
+    for (int s = 0; s < chordcore::kNumSlots; ++s) p.variations[static_cast<std::size_t>(s)] = chordEngine.variation(s);
+    p.key = currentKeyIndex();
+    p.cascadeMs = cascadeParam->load();
+    p.cascadeCurve = cascadeCurveParam->load();
+    p.cascadeDirection = juce::roundToInt(cascadeDirectionParam->load());
+    p.humanize = humanizeParam->load();
+    p.touch = touchParam->load();
+    return p;
+}
+
+void JazzsterProcessor::applyPreset(const Preset& preset) {
+    layout = preset.layout;
+    for (int s = 0; s < chordcore::kNumSlots; ++s) chordEngine.setVariation(s, preset.variations[static_cast<std::size_t>(s)]);
+    setParameterValue(ParamIDs::key, static_cast<float>(preset.key));
+    setParameterValue(ParamIDs::cascade, preset.cascadeMs);
+    setParameterValue(ParamIDs::cascadeCurve, preset.cascadeCurve);
+    setParameterValue(ParamIDs::cascadeDirection, static_cast<float>(preset.cascadeDirection));
+    setParameterValue(ParamIDs::humanize, preset.humanize);
+    setParameterValue(ParamIDs::touch, preset.touch);
+    currentPresetName = preset.name;
+    presetModified = false;
+    publishPalette();
+}
+
+void JazzsterProcessor::markPresetSaved(const juce::String& name) {
+    currentPresetName = name;
+    presetModified = false;
+    ++version;
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout JazzsterProcessor::createLayout() {
@@ -171,6 +239,11 @@ void JazzsterProcessor::getStateInformation(juce::MemoryBlock& destData) {
     for (int s = 0; s < chordcore::kNumSlots; ++s) slotNotes.add(juce::String(chordEngine.slotNote(s)));
     state.setProperty("slotNotes", slotNotes.joinIntoString(","), nullptr);
     state.setProperty("variationBaseNote", chordEngine.variationBaseNote(), nullptr);
+
+    state.setProperty("palette", juce::JSON::toString(jazzio::layoutToVar(layout), true), nullptr);
+    state.setProperty("presetName", currentPresetName, nullptr);
+    state.setProperty("presetModified", presetModified, nullptr);
+    if (customLibraryJson.isNotEmpty()) state.setProperty("voicingLibrary", customLibraryJson, nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, destData);
 }
 
@@ -194,7 +267,23 @@ void JazzsterProcessor::setStateInformation(const void* data, int sizeInBytes) {
         chordEngine.setVariationBaseNote(static_cast<int>(state.getProperty("variationBaseNote")));
     state.removeProperty("slotNotes", nullptr);
     state.removeProperty("variationBaseNote", nullptr);
+
+    // Palette, voicing library and preset name. Projects saved before M3 have none and keep the defaults.
+    layout = chordcore::PaletteLayout::standard();
+    if (state.hasProperty("palette")) jazzio::layoutFromVar(juce::JSON::parse(state.getProperty("palette").toString()), layout);
+    juce::String libraryError;
+    if (state.hasProperty("voicingLibrary")) {
+        if (!loadVoicingLibrary(state.getProperty("voicingLibrary").toString(), libraryError)) useBuiltInVoicings();
+    } else {
+        library = &chordcore::VoicingLibrary::builtIn();
+        customLibraryJson.clear();
+    }
+    currentPresetName = state.getProperty("presetName", "Standard").toString();
+    presetModified = static_cast<bool>(state.getProperty("presetModified", false));
+    for (const char* prop : {"palette", "voicingLibrary", "presetName", "presetModified"}) state.removeProperty(prop, nullptr);
+
     apvts.replaceState(state);
+    publishPalette();
 }
 
 juce::AudioProcessorEditor* JazzsterProcessor::createEditor() { return new JazzsterEditor(*this); }

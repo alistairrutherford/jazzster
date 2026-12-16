@@ -1,13 +1,39 @@
 #include "PluginEditor.h"
 
+#include "LibraryIO.h"
+
 namespace {
 
 using chordcore::ChordEngine;
 using chordcore::SlotGroup;
 
 constexpr int kWidth = 980;
-constexpr int kHeight = 640;
+constexpr int kHeight = 724;
 constexpr int kMargin = 20;
+
+// Vertical layout.
+constexpr int kBottomPanelY = 326;
+constexpr int kBottomPanelH = 150;
+constexpr int kModulationCaptionY = 486;
+constexpr int kModulationCardsY = 504;
+constexpr int kModulationCardsH = 52;
+constexpr int kVoicingCaptionY = 566;
+constexpr int kVoicingY = 582;
+constexpr int kTriggerCaptionY = 636;
+constexpr int kTriggerY = 652;
+
+// Pad edit-menu item IDs.
+constexpr int kMenuVariation = 1;
+constexpr int kMenuVoicing = 100;
+constexpr int kMenuChord = 1000;  // + degree * 20 + quality
+constexpr int kMenuOctave = 3000;  // + shift + 1
+constexpr int kMenuVelocity = 4000;  // + percent
+constexpr int kMenuRestore = 5000;
+constexpr int kMenuClear = 5001;
+
+/** The 12 chromatic degrees offered when changing a pad's chord. */
+const std::array<chordcore::Degree, 12> kDegrees{{{0, 0}, {1, -1}, {1, 0}, {2, -1}, {2, 0}, {3, 0},
+                                                 {3, 1}, {4, 0}, {5, -1}, {5, 0}, {6, -1}, {6, 0}}};
 
 juce::Colour groupColour(SlotGroup g) {
     switch (g) {
@@ -35,6 +61,8 @@ juce::Font font(float size, bool bold = false) {
 
 juce::String noteName(int note) { return juce::MidiMessage::getMidiNoteName(note, true, true, 4); }
 
+juce::String utf8(const char* s) { return juce::String::fromUTF8(s); }
+
 void styleButton(juce::Button& b) {
     b.setColour(juce::TextButton::buttonColourId, Colours::panel.brighter(0.15f));
     b.setColour(juce::TextButton::buttonOnColourId, Colours::variationZone);
@@ -49,18 +77,26 @@ void styleCombo(juce::ComboBox& c) {
     c.setColour(juce::ComboBox::arrowColourId, Colours::muted);
 }
 
+void caption(juce::Graphics& g, const juce::String& text, int x, int y) {
+    g.setColour(Colours::muted);
+    g.setFont(font(11.0f, true));
+    g.drawText(text, x, y, 400, 14, juce::Justification::centredLeft);
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------- SlotPad
 
-SlotPad::SlotPad(JazzsterProcessor& p, const chordcore::Palette& pal, int slotIndex)
-    : jazz(p), palette(pal), slot(slotIndex) {
+SlotPad::SlotPad(JazzsterEditor& e, JazzsterProcessor& p, const chordcore::Palette& pal, int slotIndex)
+    : editor(e), jazz(p), palette(pal), slot(slotIndex) {
     setMouseCursor(juce::MouseCursor::PointingHandCursor);
 }
 
 void SlotPad::setState(const PadState& s) {
-    if (s == state) return;
-    state = s;
+    PadState next = s;
+    next.dropTarget = hoveredByDrag;
+    if (next == state) return;
+    state = next;
     repaint();
 }
 
@@ -72,13 +108,31 @@ juce::Rectangle<float> SlotPad::dotBounds(int variation) const {
 }
 
 void SlotPad::paint(juce::Graphics& g) {
-    const auto& def = chordcore::defaultSlots()[static_cast<std::size_t>(slot)];
     auto r = getLocalBounds().toFloat().reduced(2.0f);
 
-    g.setColour(state.held ? Colours::accent : groupColour(def.group));
+    if (state.empty) {
+        g.setColour(Colours::panel);
+        g.fillRoundedRectangle(r, 8.0f);
+        juce::Path outline;
+        outline.addRoundedRectangle(r.reduced(1.0f), 8.0f);
+        const float dashes[] = {4.0f, 4.0f};
+        juce::Path dashed;
+        juce::PathStrokeType(1.0f).createDashedStroke(dashed, outline, dashes, 2);
+        g.setColour((state.dropTarget ? Colours::accent : Colours::muted).withAlpha(0.6f));
+        g.fillPath(dashed);
+        g.setColour(Colours::muted);
+        g.setFont(font(26.0f));
+        g.drawText("+", r.withTrimmedBottom(16.0f), juce::Justification::centred);
+        g.setFont(font(10.0f));
+        g.drawText(state.armedForLearn ? juce::String("Press a key...") : juce::String("Empty"),
+                   r.removeFromBottom(26.0f), juce::Justification::centred);
+        return;
+    }
+
+    g.setColour(state.held ? Colours::accent : groupColour(state.group));
     g.fillRoundedRectangle(r, 8.0f);
-    if (state.armedForLearn) {
-        g.setColour(Colours::variationZone);
+    if (state.armedForLearn || state.dropTarget) {
+        g.setColour(state.dropTarget ? Colours::accent : Colours::variationZone);
         g.drawRoundedRectangle(r.reduced(1.0f), 8.0f, 2.5f);
     } else if (state.current && !state.held) {
         g.setColour(Colours::accent);
@@ -88,15 +142,21 @@ void SlotPad::paint(juce::Graphics& g) {
     const auto ink = state.held ? Colours::background : Colours::text;
     auto inner = r.reduced(6.0f, 5.0f);
 
-    // Trigger key, highlighted in learn mode.
-    auto keyArea = inner.removeFromTop(12.0f);
+    // Top line: expression tweaks on the left, trigger key on the right.
+    auto topLine = inner.removeFromTop(12.0f);
     g.setFont(font(10.0f, state.learnMode));
     g.setColour(state.learnMode ? Colours::variationZone.brighter(0.4f) : ink.withAlpha(0.55f));
-    g.drawText(state.triggerNote >= 0 ? noteName(state.triggerNote) : "-", keyArea, juce::Justification::topRight);
+    g.drawText(state.triggerNote >= 0 ? noteName(state.triggerNote) : "-", topLine, juce::Justification::topRight);
+    juce::String tweaks;
+    if (state.octaveShift != 0) tweaks << (state.octaveShift > 0 ? "+8va " : "-8va ");
+    if (state.velocityPercent != 100) tweaks << state.velocityPercent << "%";
+    g.setColour(ink.withAlpha(0.55f));
+    g.setFont(font(10.0f));
+    g.drawText(tweaks.trim(), topLine, juce::Justification::topLeft);
 
     g.setColour(ink);
-    g.setFont(font(24.0f, true));
-    g.drawText(juce::String::fromUTF8(def.label), inner.removeFromTop(28.0f), juce::Justification::centred);
+    g.setFont(font(state.label.length() > 4 ? 20.0f : 24.0f, true));
+    g.drawText(state.label, inner.removeFromTop(28.0f), juce::Justification::centred);
 
     inner.removeFromBottom(14.0f);  // room for the variation dots
     g.setColour(ink.withAlpha(0.8f));
@@ -116,18 +176,25 @@ void SlotPad::paint(juce::Graphics& g) {
 
 void SlotPad::mouseDown(const juce::MouseEvent& e) {
     auto& engine = jazz.engine();
+    dragging = false;
 
     if (e.mods.isPopupMenu()) {
-        showVariationMenu();
+        showEditMenu();
         return;
     }
     if (state.learnMode) {
         engine.armLearn(engine.learnSlot() == slot ? -1 : slot);
+        editor.refresh();
+        return;
+    }
+    if (state.empty) {
+        showEditMenu();
         return;
     }
     for (int v = 0; v < chordcore::kVariationsPerChord; ++v) {
         if (dotBounds(v).expanded(3.0f).contains(e.position)) {
             engine.requestVariation(slot, v);
+            editor.refresh();
             return;
         }
     }
@@ -138,25 +205,198 @@ void SlotPad::mouseDown(const juce::MouseEvent& e) {
     jazz.inputKeyboard.noteOn(1, playedNote, juce::jlimit(0.3f, 1.0f, 1.1f - 0.7f * depth));
 }
 
+void SlotPad::mouseDrag(const juce::MouseEvent& e) {
+    if (dragging || state.empty || state.learnMode || e.mods.isPopupMenu() || e.getDistanceFromDragStart() < 8) return;
+    stopPlaying();
+    dragging = true;
+    if (auto* container = juce::DragAndDropContainer::findParentDragContainerFor(this))
+        container->startDragging("slot:" + juce::String(slot), this,
+                                 juce::ScaledImage(createComponentSnapshot(getLocalBounds()).convertedToFormat(juce::Image::ARGB)));
+}
+
 void SlotPad::mouseUp(const juce::MouseEvent&) {
+    stopPlaying();
+    dragging = false;
+}
+
+void SlotPad::stopPlaying() {
     if (playedNote < 0) return;
     jazz.inputKeyboard.noteOff(1, playedNote, 0.0f);
     playedNote = -1;
 }
 
-void SlotPad::showVariationMenu() {
+bool SlotPad::isInterestedInDragSource(const SourceDetails& details) {
+    return details.description.toString().startsWith("slot:") && details.sourceComponent.get() != this;
+}
+
+void SlotPad::itemDragEnter(const SourceDetails&) {
+    hoveredByDrag = true;
+    setState(state);
+}
+
+void SlotPad::itemDragExit(const SourceDetails&) {
+    hoveredByDrag = false;
+    setState(state);
+}
+
+void SlotPad::itemDropped(const SourceDetails& details) {
+    hoveredByDrag = false;
+    const int from = details.description.toString().fromFirstOccurrenceOf("slot:", false, false).getIntValue();
+    editor.swapSlots(from, slot);
+}
+
+void SlotPad::showEditMenu() {
+    const chordcore::SlotDef def = palette.slotDef(slot);
+    const auto& lib = palette.library();
+    const int variation = state.variation;
+
     juce::PopupMenu menu;
-    menu.addSectionHeader("Variation");
-    for (int v = 0; v < chordcore::kVariationsPerChord; ++v) {
-        const auto& chord = palette.chord(slot, v);
-        const juce::String style = chord.voicing != nullptr ? chord.voicing->style : "";
-        menu.addItem(v + 1, juce::String(v + 1) + ".  " + palette.chordName(slot, v) + "   (" + style + ")", true,
-                     v == state.variation);
+    if (!def.empty) {
+        menu.addSectionHeader(state.label + "   " + juce::String(palette.chordName(slot, variation)));
+        for (int v = 0; v < chordcore::kVariationsPerChord; ++v) {
+            const auto& chord = palette.chord(slot, v);
+            menu.addItem(kMenuVariation + v,
+                         "Variation " + juce::String(v + 1) + ":  " + juce::String(palette.chordName(slot, v)) + "   (" +
+                             utf8(chord.style.data()) + ")",
+                         true, v == variation);
+        }
+
+        const auto& family = lib.family(def.quality);
+        const int chosen = def.voicingIndex[static_cast<std::size_t>(variation)] % static_cast<int>(family.size());
+        juce::PopupMenu voicings;
+        for (int i = 0; i < static_cast<int>(family.size()); ++i) {
+            const auto& v = family[static_cast<std::size_t>(i)];
+            voicings.addItem(kMenuVoicing + i, utf8(v.name.data()) + "   (" + utf8(v.style.data()) + ")", true, i == chosen);
+        }
+        menu.addSubMenu("Voicing for variation " + juce::String(variation + 1), voicings);
+        menu.addSeparator();
     }
+
+    juce::PopupMenu chords;
+    for (int d = 0; d < static_cast<int>(kDegrees.size()); ++d) {
+        const auto degree = kDegrees[static_cast<std::size_t>(d)];
+        juce::PopupMenu qualities;
+        for (int q = 0; q < chordcore::numQualities; ++q) {
+            const auto quality = static_cast<chordcore::Quality>(q);
+            qualities.addItem(kMenuChord + d * 20 + q,
+                              utf8(chordcore::romanLabel(degree, quality).c_str()) + "    " +
+                                  utf8(chordcore::qualityDisplayName(quality)),
+                              true, !def.empty && def.degree == degree && def.quality == quality);
+        }
+        const auto root = chordcore::spellDegree(palette.key(), degree);
+        chords.addSubMenu(utf8(chordcore::romanLabel(degree, chordcore::Quality::Maj7).c_str()) + "   (" + juce::String(root.name()) + ")",
+                          qualities, true, nullptr, !def.empty && def.degree == degree);
+    }
+    menu.addSubMenu(def.empty ? "Add a chord" : "Change chord", chords);
+
+    if (!def.empty) {
+        juce::PopupMenu octave;
+        octave.addItem(kMenuOctave + 0, "Down an octave", true, def.octaveShift == -1);
+        octave.addItem(kMenuOctave + 1, "Normal", true, def.octaveShift == 0);
+        octave.addItem(kMenuOctave + 2, "Up an octave", true, def.octaveShift == 1);
+        menu.addSubMenu("Octave", octave);
+
+        juce::PopupMenu velocity;
+        for (int pct : {50, 70, 85, 100, 115, 130, 150})
+            velocity.addItem(kMenuVelocity + pct, juce::String(pct) + "%", true,
+                             def.velocityPercent == pct);
+        menu.addSubMenu("Velocity", velocity);
+    }
+
+    menu.addSeparator();
+    menu.addItem(kMenuRestore, "Restore standard chord", !(def == chordcore::PaletteLayout::standard().slots[static_cast<std::size_t>(slot)]));
+    menu.addItem(kMenuClear, "Clear pad", !def.empty);
+
     juce::Component::SafePointer<SlotPad> safe(this);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [safe](int result) {
-        if (safe != nullptr && result > 0) safe->jazz.engine().requestVariation(safe->slot, result - 1);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [safe, variation](int result) {
+        if (safe == nullptr || result == 0) return;
+        auto& pad = *safe;
+        const int s = pad.slot;
+
+        if (result >= kMenuVariation && result < kMenuVariation + chordcore::kVariationsPerChord) {
+            pad.jazz.engine().requestVariation(s, result - kMenuVariation);
+            pad.editor.refresh();
+        } else if (result >= kMenuVoicing && result < kMenuChord) {
+            pad.editor.editLayout([&](chordcore::PaletteLayout& l) {
+                l.slots[static_cast<std::size_t>(s)].voicingIndex[static_cast<std::size_t>(variation)] = result - kMenuVoicing;
+            });
+        } else if (result >= kMenuChord && result < kMenuOctave) {
+            const int d = (result - kMenuChord) / 20;
+            const auto quality = static_cast<chordcore::Quality>((result - kMenuChord) % 20);
+            pad.editor.editLayout([&](chordcore::PaletteLayout& l) {
+                auto& slotDef = l.slots[static_cast<std::size_t>(s)];
+                auto fresh = chordcore::makeSlot(kDegrees[static_cast<std::size_t>(d)], quality);
+                if (!slotDef.empty) {
+                    fresh.octaveShift = slotDef.octaveShift;
+                    fresh.velocityPercent = slotDef.velocityPercent;
+                }
+                slotDef = fresh;
+            });
+        } else if (result >= kMenuOctave && result < kMenuVelocity) {
+            pad.editor.editLayout(
+                [&](chordcore::PaletteLayout& l) { l.slots[static_cast<std::size_t>(s)].octaveShift = result - kMenuOctave - 1; });
+        } else if (result >= kMenuVelocity && result < kMenuRestore) {
+            pad.editor.editLayout([&](chordcore::PaletteLayout& l) {
+                l.slots[static_cast<std::size_t>(s)].velocityPercent = result - kMenuVelocity;
+            });
+        } else if (result == kMenuRestore) {
+            pad.editor.editLayout([&](chordcore::PaletteLayout& l) {
+                l.slots[static_cast<std::size_t>(s)] = chordcore::PaletteLayout::standard().slots[static_cast<std::size_t>(s)];
+            });
+        } else if (result == kMenuClear) {
+            pad.editor.editLayout([&](chordcore::PaletteLayout& l) {
+                l.slots[static_cast<std::size_t>(s)] = chordcore::SlotDef{};
+                l.slots[static_cast<std::size_t>(s)].empty = true;
+            });
+        }
     });
+}
+
+// ---------------------------------------------------------------------------------------------- ModulationCard
+
+ModulationCard::ModulationCard(JazzsterProcessor& p) : jazz(p) {}
+
+void ModulationCard::setSuggestion(const chordcore::ModulationSuggestion* s) {
+    active = s != nullptr;
+    if (active) suggestion = *s;
+    setMouseCursor(active ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
+    setTooltip(active ? juce::String(suggestion.description()) : juce::String());
+    repaint();
+}
+
+void ModulationCard::paint(juce::Graphics& g) {
+    auto r = getLocalBounds().toFloat().reduced(2.0f);
+    if (!active) {
+        g.setColour(Colours::panel.withAlpha(0.6f));
+        g.drawRoundedRectangle(r, 8.0f, 1.0f);
+        return;
+    }
+    g.setColour(isMouseOver() ? Colours::panel.brighter(0.25f) : Colours::panel);
+    g.fillRoundedRectangle(r, 8.0f);
+    g.setColour(Colours::variationZone.withAlpha(isMouseOver() ? 0.9f : 0.4f));
+    g.drawRoundedRectangle(r, 8.0f, 1.0f);
+
+    auto inner = r.reduced(12.0f, 6.0f);
+    auto pill = inner.removeFromLeft(46.0f).withSizeKeepingCentre(46.0f, 26.0f);
+    g.setColour(Colours::variationZone.withAlpha(0.35f));
+    g.fillRoundedRectangle(pill, 6.0f);
+    g.setColour(Colours::text);
+    g.setFont(font(13.0f, true));
+    g.drawText(utf8(suggestion.roleLabel().c_str()), pill, juce::Justification::centred);
+
+    inner.removeFromLeft(10.0f);
+    g.setFont(font(15.0f, true));
+    g.drawText(utf8(suggestion.keyName().c_str()), inner.removeFromTop(inner.getHeight() * 0.5f), juce::Justification::bottomLeft);
+    g.setColour(Colours::muted);
+    g.setFont(font(11.0f));
+    const char* how = suggestion.kind == chordcore::ModulationKind::Resolution   ? "resolve to it"
+                      : suggestion.kind == chordcore::ModulationKind::TritoneSub ? "slide down into it"
+                                                                                  : "pivot chord";
+    g.drawText(how, inner, juce::Justification::topLeft);
+}
+
+void ModulationCard::mouseUp(const juce::MouseEvent& e) {
+    if (active && getLocalBounds().contains(e.getPosition())) jazz.setParameterValue(ParamIDs::key, static_cast<float>(suggestion.keyIndex));
 }
 
 // ---------------------------------------------------------------------------------------------- ZoneKeyboard
@@ -193,13 +433,22 @@ void ZoneKeyboard::drawBlackNote(int note, juce::Graphics& g, juce::Rectangle<fl
 JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
     : AudioProcessorEditor(p),
       jazz(p),
-      uiPalette(p.currentKeyIndex()),
+      uiPalette(p.paletteLayout(), p.voicingLibrary(), p.currentKeyIndex()),
       voicingPreview(p.outputKeyboard, juce::KeyboardComponentBase::horizontalKeyboard),
       triggerKeyboard(p.inputKeyboard, p.engine()) {
     title.setText("JAZZSTER", juce::dontSendNotification);
     title.setFont(font(22.0f, true));
     title.setColour(juce::Label::textColourId, Colours::accent);
     addAndMakeVisible(title);
+
+    styleCombo(presetBox);
+    presetBox.setTooltip("Presets: chords, voicings, key and playing controls");
+    presetBox.onChange = [this] { choosePreset(); };
+    addAndMakeVisible(presetBox);
+    styleButton(savePresetButton);
+    savePresetButton.onClick = [this] { savePreset(); };
+    addAndMakeVisible(savePresetButton);
+    rebuildPresetList();
 
     keyLabel.setText("Key", juce::dontSendNotification);
     keyLabel.setColour(juce::Label::textColourId, Colours::muted);
@@ -212,9 +461,9 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
     keyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         p.parameters(), ParamIDs::key, keyBox);
 
-    styleButton(layoutButton);
-    layoutButton.onClick = [this] { showLayoutMenu(); };
-    addAndMakeVisible(layoutButton);
+    styleButton(settingsButton);
+    settingsButton.onClick = [this] { showSettingsMenu(); };
+    addAndMakeVisible(settingsButton);
 
     styleButton(learnButton);
     learnButton.setClickingTogglesState(true);
@@ -226,7 +475,8 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
     addAndMakeVisible(learnButton);
 
     for (int s = 0; s < chordcore::kNumSlots; ++s) {
-        pads[static_cast<std::size_t>(s)] = std::make_unique<SlotPad>(p, uiPalette, s);
+        pads[static_cast<std::size_t>(s)] = std::make_unique<SlotPad>(*this, p, uiPalette, s);
+        pads[static_cast<std::size_t>(s)]->setTooltip("Click to play. Right-click to edit. Drag onto another pad to swap.");
         addAndMakeVisible(*pads[static_cast<std::size_t>(s)]);
     }
 
@@ -290,6 +540,14 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
     modWheelAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         p.parameters(), ParamIDs::modWheel, modWheelToggle);
 
+    for (auto& card : modulationCards) {
+        card = std::make_unique<ModulationCard>(p);
+        addAndMakeVisible(*card);
+    }
+    modulationHint.setFont(font(11.0f, true));
+    modulationHint.setColour(juce::Label::textColourId, Colours::muted);
+    addAndMakeVisible(modulationHint);
+
     voicingPreview.setAvailableRange(28, 96);
     voicingPreview.setInterceptsMouseClicks(false, false);
     voicingPreview.setColour(juce::MidiKeyboardComponent::keyDownOverlayColourId, Colours::accent);
@@ -318,38 +576,40 @@ JazzsterEditor::~JazzsterEditor() {
 
 juce::Rectangle<int> JazzsterEditor::paletteArea() const { return {kMargin, 64, getWidth() - 2 * kMargin, 248}; }
 
-juce::Rectangle<int> JazzsterEditor::bottomPanel() const { return {kMargin, 326, getWidth() - 2 * kMargin, 150}; }
+juce::Rectangle<int> JazzsterEditor::bottomPanel() const {
+    return {kMargin, kBottomPanelY, getWidth() - 2 * kMargin, kBottomPanelH};
+}
 
 void JazzsterEditor::paint(juce::Graphics& g) {
     g.fillAll(Colours::background);
 
-    // Group captions over each block of pads.
-    g.setFont(font(11.0f, true));
-    for (int s = 0; s < chordcore::kNumSlots; ++s) {
-        const auto& def = chordcore::defaultSlots()[static_cast<std::size_t>(s)];
-        const bool startsGroup = s == 0 || chordcore::defaultSlots()[static_cast<std::size_t>(s - 1)].group != def.group;
-        if (!startsGroup) continue;
-        const auto padBounds = pads[static_cast<std::size_t>(s)]->getBounds();
-        g.setColour(Colours::muted);
-        g.drawText(groupName(def.group), padBounds.getX() + 2, padBounds.getY() - 18, 240, 16,
-                   juce::Justification::centredLeft);
+    // Caption each block of pads by its colour group, when all its pads share one.
+    const std::array<std::pair<int, int>, 4> blocks{{{0, 7}, {7, 11}, {11, 18}, {18, 22}}};
+    for (const auto& [first, end] : blocks) {
+        const auto group = uiPalette.slotDef(first).group;
+        bool same = true;
+        for (int s = first; s < end; ++s) same &= !uiPalette.isEmpty(s) && uiPalette.slotDef(s).group == group;
+        if (!same) continue;
+        const auto padBounds = pads[static_cast<std::size_t>(first)]->getBounds();
+        caption(g, groupName(group), padBounds.getX() + 2, padBounds.getY() - 17);
     }
 
     g.setColour(Colours::panel);
     g.fillRoundedRectangle(bottomPanel().toFloat(), 10.0f);
 
-    g.setColour(Colours::muted);
-    g.setFont(font(11.0f, true));
-    g.drawText("VOICING", kMargin, 484, 200, 14, juce::Justification::centredLeft);
-    g.drawText("TRIGGER KEYBOARD", kMargin, 552, 200, 14, juce::Justification::centredLeft);
+    caption(g, "VOICING", kMargin, kVoicingCaptionY);
+    caption(g, "TRIGGER KEYBOARD", kMargin, kTriggerCaptionY);
 }
 
 void JazzsterEditor::resized() {
-    title.setBounds(kMargin, 14, 200, 32);
+    title.setBounds(kMargin, 14, 140, 32);
+    presetBox.setBounds(170, 16, 220, 28);
+    savePresetButton.setBounds(presetBox.getRight() + 6, 16, 56, 28);
+
     keyBox.setBounds(getWidth() - kMargin - 160, 16, 160, 28);
     keyLabel.setBounds(keyBox.getX() - 50, 16, 44, 28);
     learnButton.setBounds(keyLabel.getX() - 24 - 100, 16, 100, 28);
-    layoutButton.setBounds(learnButton.getX() - 8 - 80, 16, 80, 28);
+    settingsButton.setBounds(learnButton.getX() - 8 - 84, 16, 84, 28);
 
     // Two rows of 11 pads; a small gap separates the 7 degree pads from the 4 extra ones.
     const auto area = paletteArea();
@@ -388,11 +648,35 @@ void JazzsterEditor::resized() {
         k.slider.setBounds(col);
     }
 
-    voicingPreview.setBounds(kMargin, 500, getWidth() - 2 * kMargin, 46);
+    // Suggested key changes.
+    modulationHint.setBounds(kMargin - 4, kModulationCaptionY - 2, getWidth() - 2 * kMargin, 18);
+    auto cards = juce::Rectangle<int>(kMargin, kModulationCardsY, getWidth() - 2 * kMargin, kModulationCardsH);
+    const int cardW = cards.getWidth() / chordcore::kMaxModulationSuggestions;
+    for (auto& card : modulationCards) card->setBounds(cards.removeFromLeft(cardW).reduced(3, 0));
+
+    voicingPreview.setBounds(kMargin, kVoicingY, getWidth() - 2 * kMargin, 46);
     voicingPreview.setKeyWidth(static_cast<float>(voicingPreview.getWidth()) / 40.0f);  // 68 notes = 40 white keys
-    triggerKeyboard.setBounds(kMargin, 568, getWidth() - 2 * kMargin, 50);
+    triggerKeyboard.setBounds(kMargin, kTriggerY, getWidth() - 2 * kMargin, 50);
     triggerKeyboard.setKeyWidth(static_cast<float>(triggerKeyboard.getWidth()) / 43.0f);  // C1..C7 = 43 white keys
     hintLabel.setBounds(kMargin, getHeight() - 20, getWidth() - 2 * kMargin, 18);
+}
+
+void JazzsterEditor::editLayout(const std::function<void(chordcore::PaletteLayout&)>& edit) {
+    auto layout = jazz.paletteLayout();
+    edit(layout);
+    jazz.setPaletteLayout(layout);
+    timerCallback();
+}
+
+void JazzsterEditor::swapSlots(int a, int b) {
+    if (a == b || a < 0 || b < 0 || a >= chordcore::kNumSlots || b >= chordcore::kNumSlots) return;
+    auto& engine = jazz.engine();
+    const int va = engine.variation(a);
+    engine.setVariation(a, engine.variation(b));
+    engine.setVariation(b, va);
+    editLayout([&](chordcore::PaletteLayout& l) {
+        std::swap(l.slots[static_cast<std::size_t>(a)], l.slots[static_cast<std::size_t>(b)]);
+    });
 }
 
 void JazzsterEditor::stepVariation(int delta) {
@@ -403,29 +687,130 @@ void JazzsterEditor::stepVariation(int delta) {
     timerCallback();
 }
 
-void JazzsterEditor::showLayoutMenu() {
+// ---------------------------------------------------------------------------------------------- Presets
+
+void JazzsterEditor::rebuildPresetList() {
+    presetList.clear();
+    presetBox.clear(juce::dontSendNotification);
+    for (const auto& p : presets::factory()) presetList.push_back(p);
+    const auto user = presets::loadUser();
+    presetList.insert(presetList.end(), user.begin(), user.end());
+
+    presetBox.addSectionHeading("Factory");
+    for (int i = 0; i < static_cast<int>(presetList.size()); ++i) {
+        if (i == static_cast<int>(presets::factory().size())) presetBox.addSectionHeading("Your presets");
+        presetBox.addItem(presetList[static_cast<std::size_t>(i)].name, i + 1);
+    }
+    shownPresetText.clear();
+}
+
+void JazzsterEditor::choosePreset() {
+    const int index = presetBox.getSelectedId() - 1;
+    if (index < 0 || index >= static_cast<int>(presetList.size())) return;
+    jazz.applyPreset(presetList[static_cast<std::size_t>(index)]);
+    shownPresetText.clear();
+    timerCallback();
+}
+
+void JazzsterEditor::savePreset() {
+    auto* window = new juce::AlertWindow("Save preset", "Save the current chords, voicings, key and playing controls as:",
+                                         juce::MessageBoxIconType::NoIcon, this);
+    window->addTextEditor("name", jazz.presetName());
+    window->addButton("Save", 1, juce::KeyPress(juce::KeyPress::returnKey));
+    window->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey));
+
+    juce::Component::SafePointer<JazzsterEditor> safe(this);
+    window->enterModalState(true, juce::ModalCallbackFunction::create([safe, window](int result) {
+                                if (safe == nullptr || result != 1) return;
+                                const auto name = window->getTextEditorContents("name").trim();
+                                if (name.isEmpty()) return;
+                                juce::String error;
+                                if (!presets::saveUser(safe->jazz.currentSettingsAsPreset(name), error)) {
+                                    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                                                                           "Couldn't save the preset", error);
+                                    return;
+                                }
+                                safe->jazz.markPresetSaved(name);
+                                safe->rebuildPresetList();
+                                safe->timerCallback();
+                            }),
+                            true);
+}
+
+// ---------------------------------------------------------------------------------------------- Settings
+
+void JazzsterEditor::showSettingsMenu() {
+    const auto& engine = jazz.engine();
     juce::PopupMenu menu;
     menu.addSectionHeader("Chord keys");
     for (int base : {24, 36, 48}) {
-        const juce::String label = "Chords from " + noteName(base) + " to " + noteName(base + chordcore::kNumSlots - 1) +
-                                   (base == ChordEngine::kFirstSlotNote ? "  (default)" : "");
-        menu.addItem(base, label);
+        bool current = engine.variationBaseNote() == base + chordcore::kNumSlots;
+        for (int s = 0; s < chordcore::kNumSlots; ++s) current &= engine.slotNote(s) == base + s;
+        menu.addItem(base, "Chords from " + noteName(base) + " to " + noteName(base + chordcore::kNumSlots - 1) +
+                               (base == ChordEngine::kFirstSlotNote ? "  (default)" : ""),
+                     true, current);
     }
-    menu.addSeparator();
-    menu.addItem(1, "Reset every chord to variation 1");
+    menu.addItem(1, "Reset every pad to variation 1");
+    menu.addItem(5, "Restore the standard palette", !(jazz.paletteLayout() == chordcore::PaletteLayout::standard()));
+
+    const auto& lib = jazz.voicingLibrary();
+    menu.addSectionHeader("Voicings: " + utf8(lib.name.c_str()) + " (" + juce::String(lib.totalVoicings()) + ")");
+    menu.addItem(2, "Load voicing library...");
+    menu.addItem(3, "Export voicing library...");
+    menu.addItem(4, "Use built-in voicings", true, !jazz.hasCustomVoicingLibrary());
 
     juce::Component::SafePointer<JazzsterEditor> safe(this);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&layoutButton), [safe](int result) {
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&settingsButton), [safe](int result) {
         if (safe == nullptr || result == 0) return;
-        auto& engine = safe->jazz.engine();
-        if (result == 1) {
-            for (int s = 0; s < chordcore::kNumSlots; ++s) engine.setVariation(s, 0);
-        } else {
-            engine.setLayout(result);
+        auto& self = *safe;
+        auto& eng = self.jazz.engine();
+        switch (result) {
+            case 1:
+                for (int s = 0; s < chordcore::kNumSlots; ++s) eng.setVariation(s, 0);
+                break;
+            case 2: self.loadLibraryFromFile(); break;
+            case 3: self.exportLibraryToFile(); break;
+            case 4: self.jazz.useBuiltInVoicings(); break;
+            case 5: self.jazz.setPaletteLayout(chordcore::PaletteLayout::standard()); break;
+            default: eng.setLayout(result); break;
         }
-        safe->timerCallback();
+        self.timerCallback();
     });
 }
+
+void JazzsterEditor::loadLibraryFromFile() {
+    fileChooser = std::make_unique<juce::FileChooser>(
+        "Load a voicing library", juce::File::getSpecialLocation(juce::File::userDocumentsDirectory), "*.json");
+    juce::Component::SafePointer<JazzsterEditor> safe(this);
+    fileChooser->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                             [safe](const juce::FileChooser& chooser) {
+                                 const auto file = chooser.getResult();
+                                 if (safe == nullptr || !file.existsAsFile()) return;
+                                 juce::String error;
+                                 if (!safe->jazz.loadVoicingLibrary(file.loadFileAsString(), error))
+                                     juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                                                                            "Couldn't load " + file.getFileName(), error);
+                                 safe->timerCallback();
+                             });
+}
+
+void JazzsterEditor::exportLibraryToFile() {
+    fileChooser = std::make_unique<juce::FileChooser>(
+        "Export the voicing library",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Jazzster voicings.json"), "*.json");
+    juce::Component::SafePointer<JazzsterEditor> safe(this);
+    fileChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+                                 juce::FileBrowserComponent::warnAboutOverwriting,
+                             [safe](const juce::FileChooser& chooser) {
+                                 const auto file = chooser.getResult();
+                                 if (safe == nullptr || file == juce::File()) return;
+                                 if (!file.replaceWithText(jazzio::libraryToJson(safe->jazz.voicingLibrary())))
+                                     juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                                                                            "Couldn't export", file.getFullPathName());
+                             });
+}
+
+// ---------------------------------------------------------------------------------------------- Refresh
 
 juce::String JazzsterEditor::mappingHint() const {
     const auto& engine = jazz.engine();
@@ -442,26 +827,72 @@ juce::String JazzsterEditor::mappingHint() const {
                                                                      : juce::String("custom keys (shown on each pad)");
     const int v = engine.variationBaseNote();
     return "Chords: " + chords + "      Variations 1-4: " + noteName(v) + " - " +
-           noteName(v + chordcore::kVariationsPerChord - 1) + "      Other keys play the piano";
+           noteName(v + chordcore::kVariationsPerChord - 1) + "      Right-click a pad to edit it, drag to swap";
+}
+
+void JazzsterEditor::updateModulations(int current) {
+    const int key = jazz.currentKeyIndex();
+    const int variation = current >= 0 ? jazz.engine().variation(current) : -1;
+    if (current == modulationSlot && key == modulationKey && uiPaletteVersion == modulationVersion &&
+        variation == modulationVariation)
+        return;
+    modulationSlot = current;
+    modulationKey = key;
+    modulationVersion = uiPaletteVersion;
+    modulationVariation = variation;
+
+    std::array<chordcore::ModulationSuggestion, chordcore::kMaxModulationSuggestions> found{};
+    int n = 0;
+    if (current >= 0 && !uiPalette.isEmpty(current)) {
+        n = chordcore::suggestModulations(key, uiPalette.slot(current).root.pitchClass(),
+                                          uiPalette.slotDef(current).quality, found);
+        modulationHint.setText(n > 0 ? "SUGGESTED KEY CHANGES FROM " + juce::String(uiPalette.chordName(current, variation)).toUpperCase()
+                                     : "NO KEY CHANGES SUGGESTED FOR THIS CHORD",
+                               juce::dontSendNotification);
+    } else {
+        modulationHint.setText("SUGGESTED KEY CHANGES  -  play a chord to see which keys it can lead to",
+                               juce::dontSendNotification);
+    }
+    for (int i = 0; i < chordcore::kMaxModulationSuggestions; ++i)
+        modulationCards[static_cast<std::size_t>(i)]->setSuggestion(i < n ? &found[static_cast<std::size_t>(i)] : nullptr);
 }
 
 void JazzsterEditor::timerCallback() {
+    if (jazz.paletteVersion() != uiPaletteVersion) {
+        uiPaletteVersion = jazz.paletteVersion();
+        uiPalette = chordcore::Palette(jazz.paletteLayout(), jazz.voicingLibrary(), jazz.currentKeyIndex());
+        repaint();  // group captions
+    }
     uiPalette.setKey(jazz.currentKeyIndex());
+
     const auto& engine = jazz.engine();
     const int current = engine.currentSlot();
     const bool learnMode = learnButton.getToggleState();
     const int armed = engine.learnSlot();
 
     for (int s = 0; s < chordcore::kNumSlots; ++s) {
+        const auto& def = uiPalette.slotDef(s);
         PadState st;
+        st.empty = def.empty;
+        st.label = utf8(def.label.data());
+        st.group = def.group;
         st.variation = engine.variation(s);
         st.chordName = uiPalette.chordName(s, st.variation);
         st.triggerNote = engine.slotNote(s);
+        st.octaveShift = def.octaveShift;
+        st.velocityPercent = def.velocityPercent;
         st.held = engine.isSlotHeld(s);
         st.current = s == current;
         st.learnMode = learnMode;
         st.armedForLearn = learnMode && armed == s;
         pads[static_cast<std::size_t>(s)]->setState(st);
+    }
+
+    // Preset name, marked when edited since it was loaded or saved.
+    const auto presetText = jazz.presetName() + (jazz.isPresetModified() ? " *" : "");
+    if (presetText != shownPresetText) {
+        shownPresetText = presetText;
+        presetBox.setText(presetText, juce::dontSendNotification);
     }
 
     // Repaint the trigger keyboard only when the key map changes.
@@ -473,8 +904,9 @@ void JazzsterEditor::timerCallback() {
         triggerKeyboard.repaint();
     }
     hintLabel.setText(mappingHint(), juce::dontSendNotification);
+    updateModulations(current >= 0 && !uiPalette.isEmpty(current) ? current : -1);
 
-    if (current < 0) {
+    if (current < 0 || uiPalette.isEmpty(current)) {
         chordNameLabel.setText("Play a pad", juce::dontSendNotification);
         chordInfoLabel.setText("or a chord key on your keyboard", juce::dontSendNotification);
         prevVariation.setEnabled(false);
@@ -487,9 +919,7 @@ void JazzsterEditor::timerCallback() {
     const int v = engine.variation(current);
     const auto& chord = uiPalette.chord(current, v);
     chordNameLabel.setText(uiPalette.chordName(current, v), juce::dontSendNotification);
-    chordInfoLabel.setText(juce::String::fromUTF8(chordcore::defaultSlots()[static_cast<std::size_t>(current)].label) +
-                               "   |   Variation " + juce::String(v + 1) + " of " +
-                               juce::String(chordcore::kVariationsPerChord) + "\n" +
-                               (chord.voicing != nullptr ? chord.voicing->style : ""),
+    chordInfoLabel.setText(utf8(uiPalette.slotDef(current).label.data()) + "   |   Variation " + juce::String(v + 1) +
+                               " of " + juce::String(chordcore::kVariationsPerChord) + "\n" + utf8(chord.style.data()),
                            juce::dontSendNotification);
 }

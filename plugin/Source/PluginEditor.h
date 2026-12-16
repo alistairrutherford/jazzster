@@ -2,11 +2,13 @@
 
 #include "PluginProcessor.h"
 
+#include <chordcore/Modulation.h>
 #include <chordcore/Palette.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <array>
 #include <memory>
+#include <vector>
 
 namespace Colours {
 inline const juce::Colour background{0xff17130f};
@@ -17,41 +19,76 @@ inline const juce::Colour accent{0xffe3a450};
 inline const juce::Colour variationZone{0xff5b8fd6};
 }  // namespace Colours
 
+class JazzsterEditor;
+
 /** What a pad shows. Compared each frame so pads only repaint when something changed. */
 struct PadState {
+    juce::String label;
     juce::String chordName;
+    chordcore::SlotGroup group = chordcore::SlotGroup::Diatonic;
+    bool empty = false;
     int variation = 0;
     int triggerNote = -1;
+    int octaveShift = 0;
+    int velocityPercent = 100;
     bool held = false;
     bool current = false;
     bool learnMode = false;
     bool armedForLearn = false;
+    bool dropTarget = false;
 
     bool operator==(const PadState&) const = default;
 };
 
 /**
- * One chord pad in the palette grid.
- * Click: play. Click a dot: choose that variation. Right-click: variation menu. In learn mode: arm this pad.
+ * One chord pad. Click: play. Click a dot: pick that variation. Right-click: edit the pad.
+ * Drag onto another pad: swap the two. In learn mode, a click arms the pad for the next key press.
  */
-class SlotPad : public juce::Component {
+class SlotPad : public juce::Component, public juce::DragAndDropTarget, public juce::SettableTooltipClient {
 public:
-    SlotPad(JazzsterProcessor& p, const chordcore::Palette& palette, int slotIndex);
+    SlotPad(JazzsterEditor& editor, JazzsterProcessor& p, const chordcore::Palette& palette, int slotIndex);
 
     void setState(const PadState& s);
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
+
+    bool isInterestedInDragSource(const SourceDetails&) override;
+    void itemDragEnter(const SourceDetails&) override;
+    void itemDragExit(const SourceDetails&) override;
+    void itemDropped(const SourceDetails&) override;
+
+    void showEditMenu();
 
 private:
     juce::Rectangle<float> dotBounds(int variation) const;
-    void showVariationMenu();
+    void stopPlaying();
 
+    JazzsterEditor& editor;
     JazzsterProcessor& jazz;
     const chordcore::Palette& palette;
     const int slot;
     PadState state;
     int playedNote = -1;
+    bool dragging = false;
+    bool hoveredByDrag = false;
+};
+
+/** A suggested key change. Click to move the palette to that key. */
+class ModulationCard : public juce::Component, public juce::SettableTooltipClient {
+public:
+    explicit ModulationCard(JazzsterProcessor& p);
+    void setSuggestion(const chordcore::ModulationSuggestion* suggestion);
+    void paint(juce::Graphics&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+    void mouseEnter(const juce::MouseEvent&) override { repaint(); }
+    void mouseExit(const juce::MouseEvent&) override { repaint(); }
+
+private:
+    JazzsterProcessor& jazz;
+    bool active = false;
+    chordcore::ModulationSuggestion suggestion;
 };
 
 /** A keyboard that tints the chord-trigger and variation keys of the current key map. */
@@ -70,7 +107,7 @@ private:
     const chordcore::ChordEngine& engine;
 };
 
-class JazzsterEditor : public juce::AudioProcessorEditor, private juce::Timer {
+class JazzsterEditor : public juce::AudioProcessorEditor, public juce::DragAndDropContainer, private juce::Timer {
 public:
     explicit JazzsterEditor(JazzsterProcessor&);
     ~JazzsterEditor() override;
@@ -78,10 +115,22 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
 
+    /** Applies an edit to the palette layout and refreshes the UI. */
+    void editLayout(const std::function<void(chordcore::PaletteLayout&)>& edit);
+    void swapSlots(int a, int b);
+    bool isLearnMode() const { return learnButton.getToggleState(); }
+    void refresh() { timerCallback(); }
+
 private:
     void timerCallback() override;
     void stepVariation(int delta);
-    void showLayoutMenu();
+    void showSettingsMenu();
+    void rebuildPresetList();
+    void choosePreset();
+    void savePreset();
+    void loadLibraryFromFile();
+    void exportLibraryToFile();
+    void updateModulations(int currentSlot);
     juce::String mappingHint() const;
     juce::Rectangle<int> paletteArea() const;
     juce::Rectangle<int> bottomPanel() const;
@@ -94,11 +143,16 @@ private:
 
     JazzsterProcessor& jazz;
     chordcore::Palette uiPalette;  // UI-thread copy; the audio thread has its own
+    int uiPaletteVersion = -1;
 
     juce::Label title, keyLabel;
     juce::ComboBox keyBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyAttachment;
-    juce::TextButton layoutButton{"Layout"}, learnButton{"Learn keys"};
+    juce::ComboBox presetBox;
+    juce::TextButton savePresetButton{"Save"};
+    juce::TextButton settingsButton{"Settings"}, learnButton{"Learn keys"};
+    std::vector<Preset> presetList;  // factory then user, in presetBox order
+    juce::String shownPresetText;
 
     std::array<std::unique_ptr<SlotPad>, chordcore::kNumSlots> pads;
 
@@ -112,10 +166,16 @@ private:
     juce::ToggleButton modWheelToggle{"Mod wheel picks variation"};
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> modWheelAttachment;
 
+    std::array<std::unique_ptr<ModulationCard>, chordcore::kMaxModulationSuggestions> modulationCards;
+    juce::Label modulationHint;
+    int modulationSlot = -2, modulationKey = -1, modulationVersion = -1, modulationVariation = -1;
+
     juce::MidiKeyboardComponent voicingPreview;
     ZoneKeyboard triggerKeyboard;
     juce::Label hintLabel;
 
+    std::unique_ptr<juce::FileChooser> fileChooser;
+    juce::TooltipWindow tooltipWindow{this, 700};
     std::array<int, chordcore::kNumSlots + 1> lastMapping{};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(JazzsterEditor)

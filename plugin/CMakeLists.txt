@@ -19,7 +19,9 @@ juce_add_plugin(Jazzster
 target_sources(Jazzster PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
-    Source/PianoSynth.cpp)
+    Source/PianoSynth.cpp
+    Source/LibraryIO.cpp
+    Source/Presets.cpp)
 
 target_compile_definitions(Jazzster PUBLIC
     JUCE_WEB_BROWSER=0

@@ -3,8 +3,11 @@
 //
 // Usage: jazzster_render [output-folder]
 
+#include "LibraryIO.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
+#include "Presets.h"
+#include "VoicingImport.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -49,7 +52,7 @@ int main(int argc, char** argv) {
         {2.4, 3.5, CE::kFirstSlotNote + 0, 80},   // I
         {3.6, 4.7, CE::kFirstSlotNote + 5, 70},   // vi
         {3.6, 4.7, 76, 90},                       // melody note, passes straight through
-        {5.0, -1.0, CE::kFirstSlotNote + 0, 100}, // I again, held for the editor snapshot
+        {5.0, -1.0, CE::kFirstSlotNote + 1, 100}, // ii again, held for the editor snapshot
     };
     const double totalSeconds = 7.5;
     const int totalSamples = static_cast<int>(totalSeconds * kRate);
@@ -117,11 +120,11 @@ int main(int argc, char** argv) {
     }
 
     check(noteOns > 20, "chords produced MIDI note-ons");
-    check(proc.engine().currentSlot() == 0, "current slot is I after the last hit");
-    check(proc.engine().isSlotHeld(0), "held chord is reported as held");
+    check(proc.engine().currentSlot() == 1, "current slot is ii after the last hit");
+    check(proc.engine().isSlotHeld(1), "held chord is reported as held");
 
     // Every note that started must have ended, except the chord still held at the end.
-    const auto heldNotes = proc.engine().palette().chord(0, proc.engine().variation(0)).numNotes;
+    const auto heldNotes = proc.engine().palette().chord(1, proc.engine().variation(1)).numNotes;
     int unmatched = 0;
     for (int i = 0; i < midiOut.getNumEvents(); ++i) {
         const auto* e = midiOut.getEventPointer(i);
@@ -150,6 +153,148 @@ int main(int argc, char** argv) {
         check(juce::approximatelyEqual(value(ParamIDs::cascadeDirection), 2.0f) &&
                   std::abs(value(ParamIDs::cascadeCurve) - 0.5f) < 0.01f,
               "state keeps cascade direction and curve");
+    }
+
+    // ---- M3: presets
+    for (const auto& factory : presets::factory()) {
+        Preset parsed;
+        juce::String error;
+        const bool ok = presets::fromJson(presets::toJson(factory), parsed, error);
+        check(ok && parsed.layout == factory.layout && parsed.variations == factory.variations && parsed.key == factory.key &&
+                  juce::approximatelyEqual(parsed.cascadeMs, factory.cascadeMs) && parsed.cascadeDirection == factory.cascadeDirection,
+              "preset \"" + factory.name + "\" survives JSON " + error);
+    }
+    {
+        const auto presetDir = outDir.getChildFile("presets");
+        presetDir.deleteRecursively();
+        Preset mine = presets::factory()[2];
+        mine.name = "My Neo/Soul: take 2";  // characters that are not legal in file names
+        mine.layout.slots[4].empty = true;
+        juce::String error;
+        check(presets::saveUser(mine, error, presetDir), "saves a user preset " + error);
+        const auto loaded = presets::loadUser(presetDir);
+        check(loaded.size() == 1 && loaded[0].name == mine.name && loaded[0].layout == mine.layout && !loaded[0].factory,
+              "loads the user preset back");
+
+        JazzsterProcessor other;
+        other.setPlayConfigDetails(0, 2, kRate, kBlock);
+        other.prepareToPlay(kRate, kBlock);
+        other.applyPreset(presets::factory()[1]);  // Evans Ballad
+        juce::AudioBuffer<float> scratch(2, kBlock);
+        juce::MidiBuffer none;
+        other.processBlock(scratch, none);
+        check(other.engine().palette().layout() == presets::factory()[1].layout && other.currentKeyIndex() == 5 &&
+                  other.presetName() == "Evans Ballad" && !other.isPresetModified(),
+              "applying a preset sets the palette, key and name");
+        auto edited = other.paletteLayout();
+        edited.slots[0].octaveShift = 1;
+        other.setPaletteLayout(edited);
+        check(other.isPresetModified(), "editing the palette marks the preset as modified");
+    }
+
+    // ---- M3: voicing library files and recording import
+    {
+        chordcore::VoicingLibrary parsed;
+        juce::String error;
+        const bool ok = jazzio::libraryFromJson(jazzio::libraryToJson(chordcore::VoicingLibrary::builtIn()), parsed, error);
+        bool same = ok;
+        for (int q = 0; ok && q < chordcore::numQualities; ++q) {
+            const auto quality = static_cast<chordcore::Quality>(q);
+            const auto& a = chordcore::VoicingLibrary::builtIn().family(quality);
+            const auto& b = parsed.family(quality);
+            same &= a.size() == b.size();
+            for (std::size_t i = 0; same && i < a.size(); ++i) {
+                same &= a[i].numNotes == b[i].numNotes && juce::String(a[i].name.data()) == juce::String(b[i].name.data());
+                for (int n = 0; same && n < a[i].numNotes; ++n)
+                    same &= a[i].notes[static_cast<std::size_t>(n)].interval == b[i].notes[static_cast<std::size_t>(n)].interval &&
+                            a[i].notes[static_cast<std::size_t>(n)].velocity == b[i].notes[static_cast<std::size_t>(n)].velocity &&
+                            a[i].notes[static_cast<std::size_t>(n)].onsetMs == b[i].notes[static_cast<std::size_t>(n)].onsetMs;
+            }
+        }
+        check(same, "voicing library survives JSON " + error);
+        chordcore::VoicingLibrary rejected;
+        check(!jazzio::libraryFromJson("{\"format\": \"something-else\"}", rejected, error), "rejects a file that is not a library");
+
+        // A fake "recording": the built-in minor 7 voicings played in Eb, one after another, then imported.
+        const auto& source = chordcore::VoicingLibrary::builtIn().family(chordcore::Quality::Min7);
+        juce::MidiMessageSequence seq;
+        juce::String sheet = "# test\n";
+        double t = 0.5;
+        for (const auto& v : source) {
+            const auto placed = chordcore::placeVoicing(3, v);
+            for (int n = 0; n < placed.numNotes; ++n) {
+                const auto& note = placed.notes[static_cast<std::size_t>(n)];
+                const double on = t + note.onsetMs / 1000.0;
+                seq.addEvent(juce::MidiMessage::noteOn(1, note.pitch, static_cast<juce::uint8>(note.velocity)), on * 1920.0);
+                seq.addEvent(juce::MidiMessage::noteOff(1, note.pitch), (t + 0.8) * 1920.0);
+            }
+            sheet << "m7 Eb " << v.name.data() << " | recorded " << v.style.data() << "\n";
+            t += 1.2;
+        }
+        seq.updateMatchedPairs();
+        juce::MidiFile midi;
+        midi.setTicksPerQuarterNote(960);  // 120 bpm: 1920 ticks per second
+        midi.addTrack(seq);
+        {
+            juce::FileOutputStream midiOut(outDir.getChildFile("fake_recording.mid"));
+            midiOut.setPosition(0);
+            midiOut.truncate();
+            midi.writeTo(midiOut);
+            outDir.getChildFile("fake_takes.txt").replaceWithText(sheet);
+        }
+
+        error.clear();
+        std::vector<jazzimport::Take> takes;
+        chordcore::VoicingLibrary imported = chordcore::VoicingLibrary::builtIn();
+        juce::String report;
+        const bool parsedSheet = jazzimport::parseTakeSheet(sheet, takes, error);
+        const bool importedOk = parsedSheet && jazzimport::importRecording(midi, takes, imported, true, report, error);
+        bool matches = importedOk && imported.family(chordcore::Quality::Min7).size() == source.size();
+        for (std::size_t i = 0; matches && i < source.size(); ++i) {
+            const auto& a = source[i];
+            const auto& b = imported.family(chordcore::Quality::Min7)[i];
+            matches &= a.numNotes == b.numNotes && juce::String(b.style.data()).startsWith("recorded");
+            for (int n = 0; matches && n < a.numNotes; ++n) {
+                const auto& x = a.notes[static_cast<std::size_t>(n)];
+                const auto& y = b.notes[static_cast<std::size_t>(n)];
+                matches &= x.interval == y.interval && x.velocity == y.velocity && std::abs(x.onsetMs - y.onsetMs) <= 1;
+            }
+        }
+        check(matches, "imports a recording back into the same voicings " + error);
+        check(imported.family(chordcore::Quality::Dom13).size() == 4, "import leaves other families alone");
+
+        takes.pop_back();
+        check(!jazzimport::importRecording(midi, takes, imported, true, report, error), "import refuses a take sheet that does not match");
+    }
+
+    // ---- M3: palette and library survive a save + reload
+    {
+        auto layout = proc.paletteLayout();
+        layout.slots[3] = chordcore::makeSlot({5, -1}, chordcore::Quality::Maj7);  // IV -> bVI
+        layout.slots[10].empty = true;
+        layout.slots[0].octaveShift = 1;
+        layout.slots[0].velocityPercent = 70;
+        layout.slots[1].voicingIndex = {2, 1, 0, 3};
+        proc.setPaletteLayout(layout);
+        juce::String error;
+        chordcore::VoicingLibrary custom = chordcore::VoicingLibrary::builtIn();
+        custom.name = "Test library";
+        const bool loaded = proc.loadVoicingLibrary(jazzio::libraryToJson(custom), error);
+        check(loaded && proc.hasCustomVoicingLibrary(), "loads a voicing library into the plugin " + error);
+
+        juce::MemoryBlock saved;
+        proc.getStateInformation(saved);
+        JazzsterProcessor restored;
+        restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        check(restored.paletteLayout() == layout, "state keeps the edited palette");
+        check(restored.hasCustomVoicingLibrary() && restored.voicingLibrary().name == "Test library",
+              "state keeps the loaded voicing library");
+
+        // Let the audio side adopt the edited palette before the editor snapshot.
+        juce::AudioBuffer<float> scratch(2, kBlock);
+        juce::MidiBuffer none;
+        proc.processBlock(scratch, none);
+        check(proc.engine().palette().layout() == layout, "the audio thread adopts the edited palette");
     }
 
     // ---- Files

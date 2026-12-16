@@ -138,9 +138,9 @@ Preset = Palette + UI state  (serialised via juce::ValueTree to plugin state + .
 
 | Milestone | Contents | Result |
 |---|---|---|
-| M1 | Phases 0–1 + a minimal engine with generated voicings, block chords, internal piano | Playable in a DAW: one key, one chord |
-| M2 | Phase 3 complete (cascade, velocity, variations) + basic grid UI | Feels like an instrument |
-| M3 | Phases 2 (recorded library), 4, 5 | Feature parity on the core |
+| M1 | Phases 0–1 + a minimal engine with generated voicings, block chords, internal piano | Playable in a DAW: one key, one chord. **Done** |
+| M2 | Phase 3 complete (cascade, velocity, variations) + basic grid UI | Feels like an instrument. **Done** |
+| M3 | Phases 2 (recorded library), 4, 5 | Feature parity on the core. **Done**, except the recording session itself: the import pipeline is built, the shipped voicings are still generated |
 | M4 | Phases 6–7 polish | Full UI, record/export |
 | M5 | Phase 8 | Releasable build |
 

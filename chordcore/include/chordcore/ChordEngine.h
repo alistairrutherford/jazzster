@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chordcore/Palette.h"
+#include "chordcore/TripleBuffer.h"
 
 #include <array>
 #include <atomic>
@@ -63,8 +64,9 @@ struct EngineParams {
  *   other notes        pass straight through, so you can play a melody over the chords
  * Any slot can be moved to any key with setSlotNote() or learn mode (armLearn()).
  *
- * Threading: process(), setKey() and setParams() run on the audio thread. The mapping, learn,
- * variation and status functions are safe from any thread.
+ * Threading: process(), setKey(), setParams() and palette() belong to the audio thread. setPalette()
+ * belongs to one other thread (the UI/message thread). The mapping, learn, variation and status
+ * functions are safe from any thread.
  */
 class ChordEngine {
 public:
@@ -78,8 +80,11 @@ public:
     /** Ends every sounding note (offs at sample 0 of `out`, if given) and clears all playing state. */
     void reset(EventList* out = nullptr);
 
-    void setKey(int keyIndex) { palette_.setKey(keyIndex); }
-    const Palette& palette() const { return palette_; }
+    void setKey(int keyIndex);
+    /** The palette the audio thread is playing. */
+    const Palette& palette() const { return palettes_.front(); }
+    /** Hands a new palette (layout, library) to the audio thread; it is adopted at the next block. */
+    void setPalette(const Palette& palette);
 
     void setParams(const EngineParams& p) { params_ = p; }
     const EngineParams& params() const { return params_; }
@@ -147,7 +152,8 @@ private:
     double sampleRate_ = 44100.0;
     std::int64_t blockStart_ = 0;
 
-    Palette palette_;
+    TripleBuffer<Palette> palettes_;
+    int keyIndex_ = 0;
     EngineParams params_;
 
     std::array<std::atomic<int>, kNumSlots> variations_{};

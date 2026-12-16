@@ -38,7 +38,18 @@ ChordEngine::ChordEngine() {
 
 void ChordEngine::prepare(double sampleRate) {
     sampleRate_ = sampleRate > 0.0 ? sampleRate : 44100.0;
+    if (palettes_.consume()) palettes_.front().setKey(keyIndex_);
     reset();
+}
+
+void ChordEngine::setKey(int keyIndex) {
+    keyIndex_ = wrapPitchClass(keyIndex);
+    palettes_.front().setKey(keyIndex_);
+}
+
+void ChordEngine::setPalette(const Palette& palette) {
+    palettes_.back() = palette;
+    palettes_.publish();
 }
 
 void ChordEngine::reset(EventList* out) {
@@ -125,6 +136,9 @@ bool ChordEngine::isSlotHeld(int slot) const {
 void ChordEngine::process(const MidiEvent* input, int numInput, int numSamples, EventList& out) {
     numSamples = std::max(0, numSamples);
 
+    // Adopt a palette edited in the UI. Held chords keep their own pitches, so they still release cleanly.
+    if (palettes_.consume()) palettes_.front().setKey(keyIndex_);
+
     // A variation picked in the UI re-voices the chord if it is being held.
     if (const int slot = revoiceRequest_.exchange(-1, std::memory_order_relaxed); slot >= 0) {
         wheelTouched_ = false;  // an explicit pick wins until the wheel moves again
@@ -149,8 +163,8 @@ void ChordEngine::handle(const MidiEvent& e, int pos, EventList& out) {
             return;
         }
         if (const int slot = slotForNote(note); slot >= 0) {
-            startChord(note, slot, e.channel(), e.data2, pos, out);
-            return;
+            if (!palette().isEmpty(slot)) startChord(note, slot, e.channel(), e.data2, pos, out);
+            return;  // an empty pad is silent
         }
         if (const int v = variationForNote(note); v >= 0) {
             const int slot = currentSlot();
@@ -209,7 +223,7 @@ void ChordEngine::startChord(int triggerNote, int slot, int channel, int inputVe
     if (held_[idx(triggerNote)].active) releaseChord(triggerNote, pos, out);
 
     if (params_.modWheelSelectsVariation && wheelTouched_) setVariation(slot, wheelVariation_);
-    const ResolvedChord& chord = palette_.chord(slot, variation(slot));
+    const ResolvedChord& chord = palette().chord(slot, variation(slot));
 
     HeldChord& h = held_[idx(triggerNote)];
     h = HeldChord{};
@@ -222,7 +236,8 @@ void ChordEngine::startChord(int triggerNote, int slot, int channel, int inputVe
     const double sensitivity = std::clamp(params_.velocitySensitivity, 0.0, 1.0);
     const double humanize = std::clamp(params_.humanize, 0.0, 1.0);
     const double cascade = std::max(0.0, params_.cascadeMs);
-    const double velocityScale = (1.0 - sensitivity) + sensitivity * (inputVelocity / 100.0);
+    const double velocityScale = ((1.0 - sensitivity) + sensitivity * (inputVelocity / 100.0)) *
+                                 std::clamp(palette().slotDef(slot).velocityPercent, 25, 200) / 100.0;
 
     bool downwards = params_.cascadeDirection == CascadeDirection::Down;
     if (params_.cascadeDirection == CascadeDirection::Alternate) {
