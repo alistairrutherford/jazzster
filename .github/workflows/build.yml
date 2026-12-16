@@ -66,16 +66,16 @@ jobs:
           cmake --build build/plugin --config Release --target Jazzster_VST3 Jazzster_Standalone jazzster_render
 
       - name: Render check
-        run: build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render.exe build/render
+        shell: pwsh
+        run: scripts/ci-run.ps1 -Title "Render check" -Exe build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render.exe -ArgumentList "build/render"
 
       - name: pluginval (strictness 10)
         shell: pwsh
         run: |
           Invoke-WebRequest https://github.com/Tracktion/pluginval/releases/latest/download/pluginval_Windows.zip -OutFile pluginval.zip
           Expand-Archive pluginval.zip -DestinationPath pluginval
-          $p = Start-Process pluginval/pluginval.exe -Wait -PassThru -NoNewWindow -ArgumentList `
+          scripts/ci-run.ps1 -Title "pluginval" -Exe pluginval/pluginval.exe -ArgumentList `
             "--strictness-level 10 --skip-gui-tests --validate-in-process --validate build/plugin/plugin/Jazzster_artefacts/Release/VST3/Jazzster.vst3"
-          if ($p.ExitCode -ne 0) { exit 1 }
 
       - name: Installer
         shell: pwsh
