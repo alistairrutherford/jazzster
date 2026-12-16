@@ -62,3 +62,4 @@ The standalone app is at `build/plugin/plugin/Jazzster_artefacts/Release/Standal
 - `tools/render.cpp`: headless smoke test. It plays a ii-V-I-vi through the real processor, checks the audio and
   MIDI out, and writes `render.wav`, `render.mid` and `editor.png`. Run it with
   `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render`.
+# jazzster
