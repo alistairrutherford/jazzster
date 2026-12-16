@@ -1,0 +1,166 @@
+#include "PluginProcessor.h"
+
+#include "PluginEditor.h"
+
+namespace {
+constexpr int kNumVoices = 48;
+}
+
+JazzsterProcessor::JazzsterProcessor()
+    : AudioProcessor(BusesProperties().withOutput("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts(*this, nullptr, "JazzsterState", createLayout()) {
+    keyParam = apvts.getRawParameterValue(ParamIDs::key);
+    cascadeParam = apvts.getRawParameterValue(ParamIDs::cascade);
+    humanizeParam = apvts.getRawParameterValue(ParamIDs::humanize);
+    touchParam = apvts.getRawParameterValue(ParamIDs::touch);
+    roomParam = apvts.getRawParameterValue(ParamIDs::room);
+    volumeParam = apvts.getRawParameterValue(ParamIDs::volume);
+
+    for (int i = 0; i < kNumVoices; ++i) synth.addVoice(new PianoVoice());
+    synth.addSound(new PianoSound());
+
+    chordEngine.setKey(currentKeyIndex());
+}
+
+juce::AudioProcessorValueTreeState::ParameterLayout JazzsterProcessor::createLayout() {
+    using namespace juce;
+    AudioProcessorValueTreeState::ParameterLayout layout;
+
+    StringArray keys;
+    for (int k = 0; k < chordcore::Key::numKeys; ++k) keys.add(chordcore::Key::nameForIndex(k));
+    layout.add(std::make_unique<AudioParameterChoice>(ParameterID{ParamIDs::key, 1}, "Key", keys, 0));
+
+    NormalisableRange<float> cascadeRange(0.0f, 600.0f, 1.0f);
+    cascadeRange.setSkewForCentre(120.0f);
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID{ParamIDs::cascade, 1}, "Cascade", cascadeRange, 0.0f,
+        AudioParameterFloatAttributes().withLabel("ms").withStringFromValueFunction(
+            [](float v, int) { return v < 0.5f ? String("Block") : String(roundToInt(v)) + " ms"; })));
+
+    auto percent = AudioParameterFloatAttributes().withStringFromValueFunction(
+        [](float v, int) { return String(roundToInt(v * 100.0f)) + "%"; });
+    layout.add(std::make_unique<AudioParameterFloat>(ParameterID{ParamIDs::humanize, 1}, "Humanize",
+                                                     NormalisableRange<float>(0.0f, 1.0f), 1.0f, percent));
+    layout.add(std::make_unique<AudioParameterFloat>(ParameterID{ParamIDs::touch, 1}, "Touch",
+                                                     NormalisableRange<float>(0.0f, 1.0f), 0.8f, percent));
+    layout.add(std::make_unique<AudioParameterFloat>(ParameterID{ParamIDs::room, 1}, "Room",
+                                                     NormalisableRange<float>(0.0f, 1.0f), 0.25f, percent));
+    layout.add(std::make_unique<AudioParameterFloat>(ParameterID{ParamIDs::volume, 1}, "Volume",
+                                                     NormalisableRange<float>(-24.0f, 6.0f, 0.1f), 0.0f,
+                                                     AudioParameterFloatAttributes().withLabel("dB").withStringFromValueFunction(
+                                                         [](float v, int) { return String(v, 1) + " dB"; })));
+    return layout;
+}
+
+int JazzsterProcessor::currentKeyIndex() const { return juce::roundToInt(keyParam->load()); }
+
+bool JazzsterProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
+    const auto out = layouts.getMainOutputChannelSet();
+    return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
+}
+
+void JazzsterProcessor::prepareToPlay(double sampleRate, int) {
+    chordEngine.prepare(sampleRate);
+    chordEngine.setKey(currentKeyIndex());
+    synth.setCurrentPlaybackSampleRate(sampleRate);
+    synth.allNotesOff(0, false);
+    reverb.setSampleRate(sampleRate);
+    reverb.reset();
+    gain.reset(sampleRate, 0.05);
+    gain.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(volumeParam->load()));
+    outMidi.ensureSize(8192);
+    inputKeyboard.reset();
+    outputKeyboard.reset();
+}
+
+void JazzsterProcessor::updateEngineParams() {
+    chordEngine.setKey(currentKeyIndex());
+    chordEngine.setParams({cascadeParam->load(), humanizeParam->load(), touchParam->load()});
+
+    juce::Reverb::Parameters rp;
+    const float room = roomParam->load();
+    rp.roomSize = 0.55f + 0.3f * room;
+    rp.damping = 0.5f;
+    rp.wetLevel = 0.35f * room;
+    rp.dryLevel = 1.0f - 0.25f * room;
+    rp.width = 0.9f;
+    reverb.setParameters(rp);
+
+    gain.setTargetValue(juce::Decibels::decibelsToGain(volumeParam->load()));
+}
+
+void JazzsterProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
+    juce::ScopedNoDenormals noDenormals;
+    const int numSamples = buffer.getNumSamples();
+    buffer.clear();
+
+    // Mix in notes clicked on the UI, and track what is being played in.
+    inputKeyboard.processNextMidiBuffer(midi, 0, numSamples, true);
+    updateEngineParams();
+
+    // Short channel messages go through the chord engine; anything else (e.g. SysEx) passes straight out.
+    outMidi.clear();
+    int numInput = 0;
+    for (const auto meta : midi) {
+        const auto* data = meta.data;
+        if (meta.numBytes >= 1 && meta.numBytes <= 3 && data[0] >= 0x80 && data[0] < 0xF0 &&
+            numInput < static_cast<int>(engineInput.size())) {
+            engineInput[static_cast<std::size_t>(numInput++)] = chordcore::MidiEvent{
+                meta.samplePosition, data[0], static_cast<std::uint8_t>(meta.numBytes > 1 ? data[1] : 0),
+                static_cast<std::uint8_t>(meta.numBytes > 2 ? data[2] : 0)};
+        } else {
+            outMidi.addEvent(data, meta.numBytes, meta.samplePosition);
+        }
+    }
+
+    engineOutput.clear();
+    chordEngine.process(engineInput.data(), numInput, numSamples, engineOutput);
+
+    for (const auto& e : engineOutput) {
+        const juce::uint8 bytes[3] = {e.status, e.data1, e.data2};
+        const int length = juce::jlimit(1, 3, juce::MidiMessage::getMessageLengthFromFirstByte(e.status));
+        outMidi.addEvent(bytes, length, e.samplePos);
+    }
+    midi.swapWith(outMidi);
+
+    outputKeyboard.processNextMidiBuffer(midi, 0, numSamples, false);
+    synth.renderNextBlock(buffer, midi, 0, numSamples);
+
+    if (buffer.getNumChannels() >= 2)
+        reverb.processStereo(buffer.getWritePointer(0), buffer.getWritePointer(1), numSamples);
+    else
+        reverb.processMono(buffer.getWritePointer(0), numSamples);
+
+    gain.applyGain(buffer, numSamples);
+
+    // Gentle safety clip so dense chords never hard-clip.
+    for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
+        auto* d = buffer.getWritePointer(ch);
+        for (int i = 0; i < numSamples; ++i) d[i] = std::tanh(d[i]);
+    }
+    // `midi` now holds the generated chords, which the host receives as MIDI out.
+}
+
+void JazzsterProcessor::getStateInformation(juce::MemoryBlock& destData) {
+    auto state = apvts.copyState();
+    juce::StringArray variations;
+    for (int s = 0; s < chordcore::kNumSlots; ++s) variations.add(juce::String(chordEngine.variation(s)));
+    state.setProperty("variations", variations.joinIntoString(","), nullptr);
+    if (auto xml = state.createXml()) copyXmlToBinary(*xml, destData);
+}
+
+void JazzsterProcessor::setStateInformation(const void* data, int sizeInBytes) {
+    auto xml = getXmlFromBinary(data, sizeInBytes);
+    if (xml == nullptr || !xml->hasTagName(apvts.state.getType())) return;
+
+    auto state = juce::ValueTree::fromXml(*xml);
+    const auto variations = juce::StringArray::fromTokens(state.getProperty("variations").toString(), ",", "");
+    for (int s = 0; s < juce::jmin(variations.size(), chordcore::kNumSlots); ++s)
+        chordEngine.setVariation(s, variations[s].getIntValue());
+    state.removeProperty("variations", nullptr);
+    apvts.replaceState(state);
+}
+
+juce::AudioProcessorEditor* JazzsterProcessor::createEditor() { return new JazzsterEditor(*this); }
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new JazzsterProcessor(); }
