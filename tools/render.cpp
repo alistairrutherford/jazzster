@@ -116,11 +116,9 @@ int main(int argc, char** argv) {
         std::cout << "  t=" << hit.start << "s trigger " << hit.note << " -> " << names << "\n";
     }
 
-    const int slot = CE::slotForNote(hits[0].note);
     check(noteOns > 20, "chords produced MIDI note-ons");
     check(proc.engine().currentSlot() == 0, "current slot is I after the last hit");
     check(proc.engine().isSlotHeld(0), "held chord is reported as held");
-    (void)slot;
 
     // Every note that started must have ended, except the chord still held at the end.
     const auto heldNotes = proc.engine().palette().chord(0, proc.engine().variation(0)).numNotes;
@@ -130,6 +128,29 @@ int main(int argc, char** argv) {
         if (e->message.isNoteOn() && e->noteOffObject == nullptr) ++unmatched;
     }
     check(unmatched == heldNotes, "no stuck notes (only the held chord is still on)");
+
+    // State round trip: key map, variations and cascade settings must survive save + reload.
+    {
+        proc.engine().setVariation(7, 2);
+        proc.engine().setSlotNote(4, 90);
+        setParam(proc, ParamIDs::cascadeDirection, 2.0f);
+        setParam(proc, ParamIDs::cascadeCurve, 0.5f);
+        juce::MemoryBlock saved;
+        proc.getStateInformation(saved);
+
+        JazzsterProcessor restored;
+        restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        auto value = [&](const char* id) {
+            auto* param = restored.parameters().getParameter(id);
+            return param->convertFrom0to1(param->getValue());
+        };
+        check(restored.engine().variation(7) == 2, "state keeps chosen variations");
+        check(restored.engine().slotNote(4) == 90 && restored.engine().slotNote(0) == CE::kFirstSlotNote,
+              "state keeps the key map");
+        check(juce::approximatelyEqual(value(ParamIDs::cascadeDirection), 2.0f) &&
+                  std::abs(value(ParamIDs::cascadeCurve) - 0.5f) < 0.01f,
+              "state keeps cascade direction and curve");
+    }
 
     // ---- Files
     {

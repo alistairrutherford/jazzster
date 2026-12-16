@@ -1,6 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 
-#include "chordcore/ChordEngine.h"
+#include "EngineTestHelpers.h"
 
 #include <cmath>
 #include <map>
@@ -8,41 +8,7 @@
 
 using namespace chordcore;
 
-namespace {
-
-constexpr double kRate = 48000.0;
-
-void setup(ChordEngine& engine, double cascadeMs = 0.0, double humanize = 0.0, double sensitivity = 1.0) {
-    engine.prepare(kRate);
-    engine.setKey(0);
-    engine.setParams({cascadeMs, humanize, sensitivity});
-}
-
-std::vector<MidiEvent> run(ChordEngine& engine, std::vector<MidiEvent> input, int numSamples = 512) {
-    EventList out;
-    engine.process(input.data(), static_cast<int>(input.size()), numSamples, out);
-    return {out.begin(), out.end()};
-}
-
-std::vector<int> onPitches(const std::vector<MidiEvent>& events) {
-    std::vector<int> p;
-    for (const auto& e : events)
-        if (e.isNoteOn()) p.push_back(e.data1);
-    return p;
-}
-
-/** Net sounding notes after a stream of events: +1 per on, -1 per off. */
-std::map<int, int> netSounding(const std::vector<MidiEvent>& events) {
-    std::map<int, int> net;
-    for (const auto& e : events) {
-        if (e.isNoteOn()) ++net[e.data1];
-        if (e.isNoteOff()) --net[e.data1];
-    }
-    std::erase_if(net, [](const auto& kv) { return kv.second == 0; });
-    return net;
-}
-
-}  // namespace
+using namespace testhelpers;
 
 TEST_CASE("One key plays the whole chord as a block") {
     ChordEngine engine; setup(engine, 0.0);

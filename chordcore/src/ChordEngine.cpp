@@ -10,6 +10,7 @@ std::size_t idx(int i) { return static_cast<std::size_t>(i); }
 std::uint8_t byte(int v) { return static_cast<std::uint8_t>(std::clamp(v, 0, 127)); }
 
 constexpr double kPerformedVelocityCentre = 75.0;
+constexpr int kModWheel = 1;
 }  // namespace
 
 MidiEvent MidiEvent::noteOn(int pos, int channel, int note, int velocity) {
@@ -32,6 +33,7 @@ bool EventList::push(const MidiEvent& e) {
 
 ChordEngine::ChordEngine() {
     for (auto& v : variations_) v.store(0, std::memory_order_relaxed);
+    setLayout(kFirstSlotNote);
 }
 
 void ChordEngine::prepare(double sampleRate) {
@@ -49,8 +51,12 @@ void ChordEngine::reset(EventList* out) {
     for (auto& h : held_) h = HeldChord{};
     numPending_ = 0;
     blockStart_ = 0;
+    nextAlternateDown_ = false;
+    revoiceRequest_.store(-1, std::memory_order_relaxed);
     heldMask_.store(0, std::memory_order_relaxed);
 }
+
+// ---------------------------------------------------------------------------------------------- Variations
 
 void ChordEngine::setVariation(int slot, int variation) {
     if (slot < 0 || slot >= kNumSlots) return;
@@ -62,23 +68,69 @@ int ChordEngine::variation(int slot) const {
     return variations_[idx(slot)].load(std::memory_order_relaxed);
 }
 
+void ChordEngine::requestVariation(int slot, int variation) {
+    if (slot < 0 || slot >= kNumSlots) return;
+    setVariation(slot, variation);
+    revoiceRequest_.store(slot, std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------------------------- Mapping
+
+void ChordEngine::setLayout(int firstSlotNote) {
+    firstSlotNote = std::clamp(firstSlotNote, 0, 127 - kNumSlots - kVariationsPerChord + 1);
+    for (int s = 0; s < kNumSlots; ++s) slotNotes_[idx(s)].store(firstSlotNote + s, std::memory_order_relaxed);
+    variationBase_.store(firstSlotNote + kNumSlots, std::memory_order_relaxed);
+}
+
+void ChordEngine::setSlotNote(int slot, int note) {
+    if (slot < 0 || slot >= kNumSlots || note < 0 || note > 127) return;
+    const int previous = slotNote(slot);
+    for (int s = 0; s < kNumSlots; ++s)
+        if (s != slot && slotNote(s) == note) slotNotes_[idx(s)].store(previous, std::memory_order_relaxed);
+    slotNotes_[idx(slot)].store(note, std::memory_order_relaxed);
+}
+
+int ChordEngine::slotNote(int slot) const {
+    if (slot < 0 || slot >= kNumSlots) return -1;
+    return slotNotes_[idx(slot)].load(std::memory_order_relaxed);
+}
+
+void ChordEngine::setVariationBaseNote(int note) {
+    variationBase_.store(std::clamp(note, 0, 127 - kVariationsPerChord + 1), std::memory_order_relaxed);
+}
+
+int ChordEngine::slotForNote(int note) const {
+    for (int s = 0; s < kNumSlots; ++s)
+        if (slotNotes_[idx(s)].load(std::memory_order_relaxed) == note) return s;
+    return -1;
+}
+
+int ChordEngine::variationForNote(int note) const {
+    if (slotForNote(note) >= 0) return -1;  // a slot key always wins
+    const int v = note - variationBaseNote();
+    return (v >= 0 && v < kVariationsPerChord) ? v : -1;
+}
+
+void ChordEngine::armLearn(int slot) {
+    learnSlot_.store((slot >= 0 && slot < kNumSlots) ? slot : -1, std::memory_order_relaxed);
+}
+
 bool ChordEngine::isSlotHeld(int slot) const {
     if (slot < 0 || slot >= kNumSlots) return false;
     return (heldMask_.load(std::memory_order_relaxed) >> slot) & 1u;
 }
 
-int ChordEngine::slotForNote(int note) {
-    const int s = note - kFirstSlotNote;
-    return (s >= 0 && s < kNumSlots) ? s : -1;
-}
-
-int ChordEngine::variationForNote(int note) {
-    const int v = note - kFirstVariationNote;
-    return (v >= 0 && v < kVariationsPerChord) ? v : -1;
-}
+// ---------------------------------------------------------------------------------------------- Processing
 
 void ChordEngine::process(const MidiEvent* input, int numInput, int numSamples, EventList& out) {
     numSamples = std::max(0, numSamples);
+
+    // A variation picked in the UI re-voices the chord if it is being held.
+    if (const int slot = revoiceRequest_.exchange(-1, std::memory_order_relaxed); slot >= 0) {
+        wheelTouched_ = false;  // an explicit pick wins until the wheel moves again
+        revoiceSlot(slot, 0, out);
+    }
+
     for (int i = 0; i < numInput; ++i) {
         const int pos = std::clamp(input[i].samplePos, 0, std::max(0, numSamples - 1));
         flushPendingBefore(blockStart_ + pos + 1, out);
@@ -92,21 +144,20 @@ void ChordEngine::handle(const MidiEvent& e, int pos, EventList& out) {
     const int note = e.data1;
 
     if (e.isNoteOn()) {
+        if (const int learn = learnSlot_.exchange(-1, std::memory_order_relaxed); learn >= 0) {
+            setSlotNote(learn, note);  // the learning key press makes no sound
+            return;
+        }
         if (const int slot = slotForNote(note); slot >= 0) {
-            startChord(note, e.channel(), e.data2, pos, out);
+            startChord(note, slot, e.channel(), e.data2, pos, out);
             return;
         }
         if (const int v = variationForNote(note); v >= 0) {
             const int slot = currentSlot();
             if (slot < 0) return;
             setVariation(slot, v);
-            const int trigger = kFirstSlotNote + slot;
-            if (held_[idx(trigger)].active) {
-                // Re-voice the held chord so the new variation is heard straight away.
-                const HeldChord previous = held_[idx(trigger)];
-                releaseChord(trigger, pos, out);
-                startChord(trigger, previous.channel, previous.inputVelocity, pos, out);
-            }
+            wheelTouched_ = false;  // an explicit pick wins until the wheel moves again
+            revoiceSlot(slot, pos, out);
             return;
         }
         outNoteOn(e.channel(), note, e.data2, pos, out);
@@ -114,25 +165,50 @@ void ChordEngine::handle(const MidiEvent& e, int pos, EventList& out) {
     }
 
     if (e.isNoteOff()) {
-        if (slotForNote(note) >= 0) {
+        // Release by what was started on this key, even if the mapping changed while it was held.
+        if (held_[idx(note)].active) {
             releaseChord(note, pos, out);
             return;
         }
-        if (variationForNote(note) >= 0) return;
+        if (slotForNote(note) >= 0 || variationForNote(note) >= 0) return;
         outNoteOff(e.channel(), note, pos, out);
         return;
     }
 
-    // All Sound Off / All Notes Off: end our chords cleanly, then pass the message on.
-    if (e.type() == 0xB0 && (e.data1 == 120 || e.data1 == 123)) releaseAll(pos, out);
+    if (e.type() == 0xB0) {
+        // All Sound Off / All Notes Off: end our chords cleanly, then pass the message on.
+        if (e.data1 == 120 || e.data1 == 123) releaseAll(pos, out);
+
+        // Mod wheel: four zones pick variations 1-4. Moving into a new zone re-voices a held chord.
+        if (e.data1 == kModWheel && params_.modWheelSelectsVariation) {
+            const int v = std::min(kVariationsPerChord - 1, e.data2 * kVariationsPerChord / 128);
+            const bool changed = !wheelTouched_ || v != wheelVariation_;
+            wheelVariation_ = v;
+            wheelTouched_ = true;
+            if (changed && currentSlot() >= 0) {
+                setVariation(currentSlot(), v);
+                revoiceSlot(currentSlot(), pos, out);
+            }
+        }
+    }
 
     out.push(MidiEvent{pos, e.status, e.data1, e.data2});
 }
 
-void ChordEngine::startChord(int triggerNote, int channel, int inputVelocity, int pos, EventList& out) {
+double ChordEngine::rollPosition(int noteIndex, int numNotes, bool downwards) const {
+    if (numNotes <= 1) return 0.0;
+    const int order = downwards ? numNotes - 1 - noteIndex : noteIndex;
+    const double p = static_cast<double>(order) / (numNotes - 1);
+    const double curve = std::clamp(params_.cascadeCurve, -1.0, 1.0);
+    // curve > 0: notes start close together and spread out (the roll slows down); curve < 0: the reverse.
+    if (curve >= 0.0) return std::pow(p, 1.0 + 2.0 * curve);
+    return 1.0 - std::pow(1.0 - p, 1.0 - 2.0 * curve);
+}
+
+void ChordEngine::startChord(int triggerNote, int slot, int channel, int inputVelocity, int pos, EventList& out) {
     if (held_[idx(triggerNote)].active) releaseChord(triggerNote, pos, out);
 
-    const int slot = slotForNote(triggerNote);
+    if (params_.modWheelSelectsVariation && wheelTouched_) setVariation(slot, wheelVariation_);
     const ResolvedChord& chord = palette_.chord(slot, variation(slot));
 
     HeldChord& h = held_[idx(triggerNote)];
@@ -148,6 +224,12 @@ void ChordEngine::startChord(int triggerNote, int channel, int inputVelocity, in
     const double cascade = std::max(0.0, params_.cascadeMs);
     const double velocityScale = (1.0 - sensitivity) + sensitivity * (inputVelocity / 100.0);
 
+    bool downwards = params_.cascadeDirection == CascadeDirection::Down;
+    if (params_.cascadeDirection == CascadeDirection::Alternate) {
+        downwards = nextAlternateDown_;
+        nextAlternateDown_ = !nextAlternateDown_;
+    }
+
     for (int i = 0; i < chord.numNotes; ++i) {
         const ResolvedNote& n = chord.notes[idx(i)];
         h.pitches[idx(i)] = n.pitch;
@@ -155,8 +237,7 @@ void ChordEngine::startChord(int triggerNote, int channel, int inputVelocity, in
         const double performed = kPerformedVelocityCentre + humanize * (n.velocity - kPerformedVelocityCentre);
         const int velocity = std::clamp(static_cast<int>(std::lround(performed * velocityScale)), 1, 127);
 
-        const double rollPosition = chord.numNotes > 1 ? static_cast<double>(i) / (chord.numNotes - 1) : 0.0;
-        const double delayMs = cascade * rollPosition + humanize * n.onsetMs;
+        const double delayMs = cascade * rollPosition(i, chord.numNotes, downwards) + humanize * n.onsetMs;
         const auto delaySamples = static_cast<std::int64_t>(std::lround(delayMs * sampleRate_ / 1000.0));
 
         if (delaySamples <= 0) {
@@ -169,6 +250,18 @@ void ChordEngine::startChord(int triggerNote, int channel, int inputVelocity, in
 
     currentSlot_.store(slot, std::memory_order_relaxed);
     updateHeldMask();
+}
+
+void ChordEngine::revoice(int triggerNote, int pos, EventList& out) {
+    const HeldChord previous = held_[idx(triggerNote)];
+    if (!previous.active) return;
+    releaseChord(triggerNote, pos, out);
+    startChord(triggerNote, previous.slot, previous.channel, previous.inputVelocity, pos, out);
+}
+
+void ChordEngine::revoiceSlot(int slot, int pos, EventList& out) {
+    for (int note = 0; note < 128; ++note)
+        if (held_[idx(note)].active && held_[idx(note)].slot == slot) revoice(note, pos, out);
 }
 
 void ChordEngine::releaseChord(int triggerNote, int pos, EventList& out) {
@@ -244,8 +337,8 @@ void ChordEngine::outNoteOff(int channel, int pitch, int pos, EventList& out) {
 
 void ChordEngine::updateHeldMask() {
     std::uint32_t mask = 0;
-    for (int s = 0; s < kNumSlots; ++s)
-        if (held_[idx(kFirstSlotNote + s)].active) mask |= (1u << s);
+    for (const auto& h : held_)
+        if (h.active) mask |= (1u << h.slot);
     heldMask_.store(mask, std::memory_order_relaxed);
 }
 

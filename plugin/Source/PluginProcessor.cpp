@@ -11,6 +11,9 @@ JazzsterProcessor::JazzsterProcessor()
       apvts(*this, nullptr, "JazzsterState", createLayout()) {
     keyParam = apvts.getRawParameterValue(ParamIDs::key);
     cascadeParam = apvts.getRawParameterValue(ParamIDs::cascade);
+    cascadeDirectionParam = apvts.getRawParameterValue(ParamIDs::cascadeDirection);
+    cascadeCurveParam = apvts.getRawParameterValue(ParamIDs::cascadeCurve);
+    modWheelParam = apvts.getRawParameterValue(ParamIDs::modWheel);
     humanizeParam = apvts.getRawParameterValue(ParamIDs::humanize);
     touchParam = apvts.getRawParameterValue(ParamIDs::touch);
     roomParam = apvts.getRawParameterValue(ParamIDs::room);
@@ -36,6 +39,16 @@ juce::AudioProcessorValueTreeState::ParameterLayout JazzsterProcessor::createLay
         ParameterID{ParamIDs::cascade, 1}, "Cascade", cascadeRange, 0.0f,
         AudioParameterFloatAttributes().withLabel("ms").withStringFromValueFunction(
             [](float v, int) { return v < 0.5f ? String("Block") : String(roundToInt(v)) + " ms"; })));
+
+    layout.add(std::make_unique<AudioParameterChoice>(ParameterID{ParamIDs::cascadeDirection, 1}, "Cascade Direction",
+                                                      StringArray{"Up", "Down", "Alternate"}, 0));
+    layout.add(std::make_unique<AudioParameterFloat>(
+        ParameterID{ParamIDs::cascadeCurve, 1}, "Cascade Curve", NormalisableRange<float>(-1.0f, 1.0f), 0.0f,
+        AudioParameterFloatAttributes().withStringFromValueFunction([](float v, int) {
+            if (std::abs(v) < 0.005f) return String("Even");
+            return String(roundToInt(std::abs(v) * 100.0f)) + (v < 0 ? "% faster" : "% slower");
+        })));
+    layout.add(std::make_unique<AudioParameterBool>(ParameterID{ParamIDs::modWheel, 1}, "Mod Wheel Picks Variation", true));
 
     auto percent = AudioParameterFloatAttributes().withStringFromValueFunction(
         [](float v, int) { return String(roundToInt(v * 100.0f)) + "%"; });
@@ -75,7 +88,14 @@ void JazzsterProcessor::prepareToPlay(double sampleRate, int) {
 
 void JazzsterProcessor::updateEngineParams() {
     chordEngine.setKey(currentKeyIndex());
-    chordEngine.setParams({cascadeParam->load(), humanizeParam->load(), touchParam->load()});
+    chordcore::EngineParams ep;
+    ep.cascadeMs = cascadeParam->load();
+    ep.humanize = humanizeParam->load();
+    ep.velocitySensitivity = touchParam->load();
+    ep.cascadeDirection = static_cast<chordcore::CascadeDirection>(juce::jlimit(0, 2, juce::roundToInt(cascadeDirectionParam->load())));
+    ep.cascadeCurve = cascadeCurveParam->load();
+    ep.modWheelSelectsVariation = modWheelParam->load() > 0.5f;
+    chordEngine.setParams(ep);
 
     juce::Reverb::Parameters rp;
     const float room = roomParam->load();
@@ -146,6 +166,11 @@ void JazzsterProcessor::getStateInformation(juce::MemoryBlock& destData) {
     juce::StringArray variations;
     for (int s = 0; s < chordcore::kNumSlots; ++s) variations.add(juce::String(chordEngine.variation(s)));
     state.setProperty("variations", variations.joinIntoString(","), nullptr);
+
+    juce::StringArray slotNotes;
+    for (int s = 0; s < chordcore::kNumSlots; ++s) slotNotes.add(juce::String(chordEngine.slotNote(s)));
+    state.setProperty("slotNotes", slotNotes.joinIntoString(","), nullptr);
+    state.setProperty("variationBaseNote", chordEngine.variationBaseNote(), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, destData);
 }
 
@@ -158,6 +183,17 @@ void JazzsterProcessor::setStateInformation(const void* data, int sizeInBytes) {
     for (int s = 0; s < juce::jmin(variations.size(), chordcore::kNumSlots); ++s)
         chordEngine.setVariation(s, variations[s].getIntValue());
     state.removeProperty("variations", nullptr);
+
+    // Key map: only restore a complete one, so older or damaged state falls back to the default layout.
+    const auto slotNotes = juce::StringArray::fromTokens(state.getProperty("slotNotes").toString(), ",", "");
+    if (slotNotes.size() == chordcore::kNumSlots) {
+        chordEngine.setLayout(chordcore::ChordEngine::kFirstSlotNote);
+        for (int s = 0; s < chordcore::kNumSlots; ++s) chordEngine.setSlotNote(s, slotNotes[s].getIntValue());
+    }
+    if (state.hasProperty("variationBaseNote"))
+        chordEngine.setVariationBaseNote(static_cast<int>(state.getProperty("variationBaseNote")));
+    state.removeProperty("slotNotes", nullptr);
+    state.removeProperty("variationBaseNote", nullptr);
     apvts.replaceState(state);
 }
 

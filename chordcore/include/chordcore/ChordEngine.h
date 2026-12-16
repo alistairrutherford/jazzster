@@ -43,33 +43,39 @@ private:
     int size_ = 0;
 };
 
+enum class CascadeDirection { Up = 0, Down = 1, Alternate = 2 };
+
 struct EngineParams {
-    double cascadeMs = 0.0;            // 0 = block chord; larger = notes roll in low to high over this many ms
+    double cascadeMs = 0.0;            // 0 = block chord; larger = the notes roll in over this many ms
     double humanize = 1.0;             // 0 = tight timing and even velocity; 1 = as performed
     double velocitySensitivity = 1.0;  // 0 = ignore how hard you play; 1 = fully touch-reactive
+    CascadeDirection cascadeDirection = CascadeDirection::Up;  // Alternate flips on every chord, like strumming
+    double cascadeCurve = 0.0;         // -1 = roll speeds up, 0 = even, +1 = roll slows down
+    bool modWheelSelectsVariation = true;  // the mod wheel's position (4 zones) picks the variation
 };
 
 /**
  * Turns trigger keys into chords.
  *
- * Keyboard layout (MIDI note numbers):
+ * Default keyboard layout (MIDI note numbers), see setLayout():
  *   36..57  (C2..A3)   one key per palette slot: 11 for row 1, then 11 for row 2
  *   58..61  (A#3..C#4) pick variation 1-4 of the current chord (re-voices it if it is held)
  *   other notes        pass straight through, so you can play a melody over the chords
+ * Any slot can be moved to any key with setSlotNote() or learn mode (armLearn()).
  *
- * Threading: process(), setKey() and setParams() run on the audio thread. setVariation(),
- * variation(), currentSlot() and isSlotHeld() are safe from any thread.
+ * Threading: process(), setKey() and setParams() run on the audio thread. The mapping, learn,
+ * variation and status functions are safe from any thread.
  */
 class ChordEngine {
 public:
-    static constexpr int kFirstSlotNote = 36;
+    static constexpr int kFirstSlotNote = 36;  // default layout
     static constexpr int kFirstVariationNote = kFirstSlotNote + kNumSlots;
     static constexpr int kMaxPending = 512;
 
     ChordEngine();
 
     void prepare(double sampleRate);
-    /** Ends every sounding note (offs at sample 0 of `out`, if given) and clears all state. */
+    /** Ends every sounding note (offs at sample 0 of `out`, if given) and clears all playing state. */
     void reset(EventList* out = nullptr);
 
     void setKey(int keyIndex) { palette_.setKey(keyIndex); }
@@ -78,16 +84,33 @@ public:
     void setParams(const EngineParams& p) { params_ = p; }
     const EngineParams& params() const { return params_; }
 
+    // --- Variations
     void setVariation(int slot, int variation);
     int variation(int slot) const;
+    /** Sets a slot's variation and, if that chord is being held, re-voices it on the next block. */
+    void requestVariation(int slot, int variation);
+
+    // --- Key mapping
+    /** Chromatic layout: 22 slot keys from `firstSlotNote`, then 4 variation keys. */
+    void setLayout(int firstSlotNote);
+    /** Moves a slot to a key. If another slot was on that key, the two swap keys. */
+    void setSlotNote(int slot, int note);
+    int slotNote(int slot) const;
+    void setVariationBaseNote(int note);
+    int variationBaseNote() const { return variationBase_.load(std::memory_order_relaxed); }
+    int slotForNote(int note) const;       // -1 if the note does not trigger a slot
+    int variationForNote(int note) const;  // -1 if the note is not a variation key
+
+    /** Learn mode: the next note-on is assigned to `slot` (and makes no sound). -1 cancels. */
+    void armLearn(int slot);
+    int learnSlot() const { return learnSlot_.load(std::memory_order_relaxed); }
+
+    // --- Status for the UI
     int currentSlot() const { return currentSlot_.load(std::memory_order_relaxed); }
     bool isSlotHeld(int slot) const;
 
     /** Processes one block. `input` must be sorted by samplePos. Output is appended to `out`. */
     void process(const MidiEvent* input, int numInput, int numSamples, EventList& out);
-
-    static int slotForNote(int note);
-    static int variationForNote(int note);
 
 private:
     struct HeldChord {
@@ -108,7 +131,9 @@ private:
     };
 
     void handle(const MidiEvent& e, int pos, EventList& out);
-    void startChord(int triggerNote, int channel, int inputVelocity, int pos, EventList& out);
+    void startChord(int triggerNote, int slot, int channel, int inputVelocity, int pos, EventList& out);
+    void revoice(int triggerNote, int pos, EventList& out);
+    void revoiceSlot(int slot, int pos, EventList& out);
     void releaseChord(int triggerNote, int pos, EventList& out);
     void releaseAll(int pos, EventList& out);
     void flushPendingBefore(std::int64_t time, EventList& out);
@@ -117,6 +142,7 @@ private:
     void outNoteOn(int channel, int pitch, int velocity, int pos, EventList& out);
     void outNoteOff(int channel, int pitch, int pos, EventList& out);
     void updateHeldMask();
+    double rollPosition(int noteIndex, int numNotes, bool downwards) const;
 
     double sampleRate_ = 44100.0;
     std::int64_t blockStart_ = 0;
@@ -125,8 +151,16 @@ private:
     EngineParams params_;
 
     std::array<std::atomic<int>, kNumSlots> variations_{};
+    std::array<std::atomic<int>, kNumSlots> slotNotes_{};
+    std::atomic<int> variationBase_{kFirstVariationNote};
+    std::atomic<int> learnSlot_{-1};
+    std::atomic<int> revoiceRequest_{-1};
     std::atomic<int> currentSlot_{-1};
     std::atomic<std::uint32_t> heldMask_{0};
+
+    int wheelVariation_ = 0;
+    bool wheelTouched_ = false;
+    bool nextAlternateDown_ = false;
 
     std::array<HeldChord, 128> held_{};  // indexed by trigger note
     std::array<Pending, kMaxPending> pending_{};

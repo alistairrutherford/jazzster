@@ -17,28 +17,47 @@ inline const juce::Colour accent{0xffe3a450};
 inline const juce::Colour variationZone{0xff5b8fd6};
 }  // namespace Colours
 
-/** One chord pad in the palette grid. Click to play it. */
+/** What a pad shows. Compared each frame so pads only repaint when something changed. */
+struct PadState {
+    juce::String chordName;
+    int variation = 0;
+    int triggerNote = -1;
+    bool held = false;
+    bool current = false;
+    bool learnMode = false;
+    bool armedForLearn = false;
+
+    bool operator==(const PadState&) const = default;
+};
+
+/**
+ * One chord pad in the palette grid.
+ * Click: play. Click a dot: choose that variation. Right-click: variation menu. In learn mode: arm this pad.
+ */
 class SlotPad : public juce::Component {
 public:
-    SlotPad(JazzsterProcessor& p, int slotIndex);
+    SlotPad(JazzsterProcessor& p, const chordcore::Palette& palette, int slotIndex);
 
-    void setState(const juce::String& chordName, bool held, bool current);
+    void setState(const PadState& s);
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
 
 private:
+    juce::Rectangle<float> dotBounds(int variation) const;
+    void showVariationMenu();
+
     JazzsterProcessor& jazz;
+    const chordcore::Palette& palette;
     const int slot;
-    juce::String name;
-    bool isHeld = false;
-    bool isCurrent = false;
+    PadState state;
+    int playedNote = -1;
 };
 
-/** A keyboard that tints the chord-trigger and variation zones. */
+/** A keyboard that tints the chord-trigger and variation keys of the current key map. */
 class ZoneKeyboard : public juce::MidiKeyboardComponent {
 public:
-    using MidiKeyboardComponent::MidiKeyboardComponent;
+    ZoneKeyboard(juce::MidiKeyboardState& state, const chordcore::ChordEngine& engine);
 
 protected:
     void drawWhiteNote(int note, juce::Graphics&, juce::Rectangle<float> area, bool isDown, bool isOver,
@@ -47,7 +66,8 @@ protected:
                        juce::Colour noteFillColour) override;
 
 private:
-    static juce::Colour zoneColour(int note);
+    juce::Colour zoneColour(int note) const;
+    const chordcore::ChordEngine& engine;
 };
 
 class JazzsterEditor : public juce::AudioProcessorEditor, private juce::Timer {
@@ -61,7 +81,10 @@ public:
 private:
     void timerCallback() override;
     void stepVariation(int delta);
+    void showLayoutMenu();
+    juce::String mappingHint() const;
     juce::Rectangle<int> paletteArea() const;
+    juce::Rectangle<int> bottomPanel() const;
 
     struct Knob {
         juce::Slider slider{juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow};
@@ -75,17 +98,25 @@ private:
     juce::Label title, keyLabel;
     juce::ComboBox keyBox;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyAttachment;
+    juce::TextButton layoutButton{"Layout"}, learnButton{"Learn keys"};
 
     std::array<std::unique_ptr<SlotPad>, chordcore::kNumSlots> pads;
 
     juce::Label chordNameLabel, chordInfoLabel;
     juce::TextButton prevVariation{"<"}, nextVariation{">"};
 
-    std::array<Knob, 5> knobs;
+    std::array<Knob, 6> knobs;
+    juce::Label directionLabel;
+    juce::ComboBox directionBox;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> directionAttachment;
+    juce::ToggleButton modWheelToggle{"Mod wheel picks variation"};
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> modWheelAttachment;
 
     juce::MidiKeyboardComponent voicingPreview;
     ZoneKeyboard triggerKeyboard;
     juce::Label hintLabel;
+
+    std::array<int, chordcore::kNumSlots + 1> lastMapping{};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(JazzsterEditor)
 };

@@ -11,6 +11,9 @@
 namespace ParamIDs {
 inline constexpr const char* key = "key";
 inline constexpr const char* cascade = "cascade";
+inline constexpr const char* cascadeDirection = "cascadeDirection";
+inline constexpr const char* cascadeCurve = "cascadeCurve";
+inline constexpr const char* modWheel = "modWheelVariation";
 inline constexpr const char* humanize = "humanize";
 inline constexpr const char* touch = "touch";
 inline constexpr const char* room = "room";
@@ -75,6 +78,9 @@ private:
 
     std::atomic<float>* keyParam = nullptr;
     std::atomic<float>* cascadeParam = nullptr;
+    std::atomic<float>* cascadeDirectionParam = nullptr;
+    std::atomic<float>* cascadeCurveParam = nullptr;
+    std::atomic<float>* modWheelParam = nullptr;
     std::atomic<float>* humanizeParam = nullptr;
     std::atomic<float>* touchParam = nullptr;
     std::atomic<float>* roomParam = nullptr;
