@@ -4,6 +4,7 @@
 #include "Presets.h"
 
 #include <chordcore/ChordEngine.h>
+#include <chordcore/TakeRecorder.h>
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -26,10 +27,10 @@ inline constexpr const char* volume = "volume";
 /**
  * Instrument plugin: MIDI in -> chord engine -> (built-in piano + MIDI out).
  */
-class JazzsterProcessor : public juce::AudioProcessor {
+class JazzsterProcessor : public juce::AudioProcessor, private juce::Timer {
 public:
     JazzsterProcessor();
-    ~JazzsterProcessor() override = default;
+    ~JazzsterProcessor() override { stopTimer(); }
 
     void prepareToPlay(double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -76,6 +77,19 @@ public:
     bool isPresetModified() const { return presetModified; }
     void markPresetSaved(const juce::String& name);
 
+    // --- Recording the MIDI output. Message thread only.
+    /** Starts a new take at the next audio block; it replaces the previous one. */
+    void startRecording() { recorder.start(); }
+    void stopRecording() { recorder.stop(); }
+    bool isRecording() const { return recorder.isRecording(); }
+    /** Collects what the audio thread has recorded so far and returns the take (raw, not finalised). */
+    const chordcore::Take& collectTake();
+    void clearTake();
+
+    /** Editor size relative to its design size; saved with the project. */
+    float editorScale() const { return uiScale; }
+    void setEditorScale(float scale) { uiScale = juce::jlimit(0.5f, 2.5f, scale); }
+
     /** Increases whenever the palette (layout or library) changes, so the UI knows to refresh. */
     int paletteVersion() const { return version.load(); }
 
@@ -88,6 +102,8 @@ private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void updateEngineParams();
     void publishPalette();
+    void timerCallback() override { collectTake(); }
+    chordcore::HostTiming hostTiming();
 
     chordcore::PaletteLayout layout = chordcore::PaletteLayout::standard();
     // Every library ever loaded stays alive: palettes still held by the audio thread may point at one.
@@ -104,6 +120,10 @@ private:
     std::array<chordcore::MidiEvent, chordcore::EventList::capacity> engineInput{};
     chordcore::EventList engineOutput;
     juce::MidiBuffer outMidi;
+
+    chordcore::TakeRecorder recorder;
+    chordcore::Take take;
+    float uiScale = 1.0f;
 
     juce::Synthesiser synth;
     juce::Reverb reverb;

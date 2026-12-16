@@ -3,7 +3,8 @@ add_library(chordcore STATIC
     src/Voicings.cpp
     src/Palette.cpp
     src/ChordEngine.cpp
-    src/Modulation.cpp)
+    src/Modulation.cpp
+    src/TakeRecorder.cpp)
 
 target_include_directories(chordcore PUBLIC include)
 target_compile_features(chordcore PUBLIC cxx_std_20)

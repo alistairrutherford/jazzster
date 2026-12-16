@@ -1,6 +1,10 @@
 #include "PluginEditor.h"
 
 #include "LibraryIO.h"
+#include "MidiExport.h"
+
+#include <deque>
+#include <map>
 
 namespace {
 
@@ -21,6 +25,7 @@ constexpr int kVoicingCaptionY = 566;
 constexpr int kVoicingY = 582;
 constexpr int kTriggerCaptionY = 636;
 constexpr int kTriggerY = 652;
+constexpr int kRecordX = 730;  // record button and take, right of the key-change cards
 
 // Pad edit-menu item IDs.
 constexpr int kMenuVariation = 1;
@@ -390,13 +395,168 @@ void ModulationCard::paint(juce::Graphics& g) {
     g.setColour(Colours::muted);
     g.setFont(font(11.0f));
     const char* how = suggestion.kind == chordcore::ModulationKind::Resolution   ? "resolve to it"
-                      : suggestion.kind == chordcore::ModulationKind::TritoneSub ? "slide down into it"
+                      : suggestion.kind == chordcore::ModulationKind::TritoneSub ? "tritone sub"
                                                                                   : "pivot chord";
     g.drawText(how, inner, juce::Justification::topLeft);
 }
 
 void ModulationCard::mouseUp(const juce::MouseEvent& e) {
     if (active && getLocalBounds().contains(e.getPosition())) jazz.setParameterValue(ParamIDs::key, static_cast<float>(suggestion.keyIndex));
+}
+
+// ---------------------------------------------------------------------------------------------- TakeClip
+
+TakeClip::TakeClip(JazzsterProcessor& p) : jazz(p) {}
+
+void TakeClip::update(const chordcore::Take& take, bool isRecording) {
+    if (take.events.size() == seenEvents && juce::exactlyEqual(take.endBeat, seenEnd) && isRecording == recording) return;
+    seenEvents = take.events.size();
+    seenEnd = take.endBeat;
+    recording = isRecording;
+    shown = take.finalised();
+
+    // Pair note-ons with their note-offs, first in first out.
+    notes.clear();
+    std::map<int, std::deque<double>> open;
+    for (const auto& e : shown.events) {
+        const int id = ((e.status & 0x0F) << 8) | e.data1;
+        if (e.isNoteOn()) {
+            open[id].push_back(e.beat);
+        } else if (e.isNoteOff() && !open[id].empty()) {
+            notes.push_back({open[id].front(), e.beat, e.data1});
+            open[id].pop_front();
+        }
+    }
+
+    const bool hasNotes = !notes.empty();
+    setMouseCursor(hasNotes && !recording ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
+    setTooltip(recording  ? juce::String("Recording. Press Stop when you're done.")
+               : hasNotes ? juce::String("Drag into your DAW to add it as a MIDI clip. Click for more.")
+                          : juce::String("Press Record and play: the take appears here."));
+    repaint();
+}
+
+void TakeClip::paint(juce::Graphics& g) {
+    auto r = getLocalBounds().toFloat().reduced(1.0f);
+    const bool hasNotes = !notes.empty();
+
+    if (!hasNotes && !recording) {
+        juce::Path outline;
+        outline.addRoundedRectangle(r, 8.0f);
+        const float dashes[] = {4.0f, 4.0f};
+        juce::Path dashed;
+        juce::PathStrokeType(1.0f).createDashedStroke(dashed, outline, dashes, 2);
+        g.setColour(Colours::muted.withAlpha(0.5f));
+        g.fillPath(dashed);
+        g.setColour(Colours::muted);
+        g.setFont(font(11.0f));
+        g.drawText("No take yet", r, juce::Justification::centred);
+        return;
+    }
+
+    g.setColour(Colours::panel.brighter(isMouseOver() && !recording ? 0.2f : 0.08f));
+    g.fillRoundedRectangle(r, 8.0f);
+    g.setColour(recording ? Colours::recording : Colours::accent.withAlpha(0.5f));
+    g.drawRoundedRectangle(r, 8.0f, recording ? 1.5f : 1.0f);
+
+    auto inner = r.reduced(8.0f, 4.0f);
+    auto top = inner.removeFromTop(14.0f);
+    g.setFont(font(10.5f, true));
+    if (recording) {
+        g.setColour(Colours::recording);
+        g.fillEllipse(top.removeFromLeft(8.0f).withSizeKeepingCentre(8.0f, 8.0f));
+        top.removeFromLeft(5.0f);
+        g.drawText("Recording, " + juce::String(shown.numNotes()) + " notes", top, juce::Justification::centredLeft);
+    } else {
+        g.setColour(Colours::text);
+        g.drawText(midiexport::describe(shown), top, juce::Justification::centredLeft);
+    }
+
+    // Mini piano roll, with faint bar lines.
+    inner.removeFromTop(2.0f);
+    const double length = juce::jmax(shown.lengthBeats(), 1.0);
+    g.setColour(Colours::muted.withAlpha(0.2f));
+    for (double bar = shown.beatsPerBar(); bar < length - 1e-6; bar += shown.beatsPerBar()) {
+        const float x = inner.getX() + static_cast<float>(bar / length) * inner.getWidth();
+        g.drawVerticalLine(juce::roundToInt(x), inner.getY(), inner.getBottom());
+    }
+    if (!hasNotes) return;
+    int lo = 127, hi = 0;
+    for (const auto& n : notes) {
+        lo = juce::jmin(lo, n.pitch);
+        hi = juce::jmax(hi, n.pitch);
+    }
+    lo = juce::jmin(lo, hi - 11);
+    const float rowH = inner.getHeight() / static_cast<float>(hi - lo + 1);
+    g.setColour(recording ? Colours::recording.withAlpha(0.85f) : Colours::accent);
+    for (const auto& n : notes) {
+        const float x0 = inner.getX() + static_cast<float>(n.start / length) * inner.getWidth();
+        const float x1 = inner.getX() + static_cast<float>(n.end / length) * inner.getWidth();
+        const float y = inner.getBottom() - static_cast<float>(n.pitch - lo + 1) * rowH;
+        g.fillRect(x0, y, juce::jmax(1.5f, x1 - x0), juce::jmax(1.5f, rowH));
+    }
+}
+
+void TakeClip::mouseDown(const juce::MouseEvent& e) {
+    dragStarted = false;
+    if (e.mods.isPopupMenu()) {
+        dragStarted = true;  // the menu is open: mouseUp must not open it again
+        showMenu();
+    }
+}
+
+void TakeClip::mouseDrag(const juce::MouseEvent& e) {
+    if (dragStarted || recording || notes.empty() || e.getDistanceFromDragStart() < 6) return;
+    dragStarted = true;
+    juce::String error;
+    const auto file = midiexport::writeForDrag(jazz.collectTake(), error);
+    if (file == juce::File()) {
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Couldn't export the take", error);
+        return;
+    }
+    juce::DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()}, false, this);
+}
+
+void TakeClip::mouseUp(const juce::MouseEvent& e) {
+    if (!dragStarted && getLocalBounds().contains(e.getPosition())) showMenu();
+    dragStarted = false;
+}
+
+void TakeClip::showMenu() {
+    const bool hasNotes = !notes.empty();
+    juce::PopupMenu menu;
+    menu.addSectionHeader(recording ? juce::String("Recording")
+                          : hasNotes ? "Take: " + midiexport::describe(shown)
+                                     : juce::String("No take yet"));
+    menu.addItem(1, "Save as MIDI file...", hasNotes && !recording);
+    menu.addItem(2, "Clear take", hasNotes || recording);
+    menu.addSeparator();
+    menu.addItem(3, "Tip: drag the take into your DAW's arrangement", false);
+
+    juce::Component::SafePointer<TakeClip> safe(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [safe](int result) {
+        if (safe == nullptr) return;
+        if (result == 1) safe->saveAs();
+        if (result == 2) safe->jazz.clearTake();
+    });
+}
+
+void TakeClip::saveAs() {
+    fileChooser = std::make_unique<juce::FileChooser>(
+        "Save the take as a MIDI file",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Jazzster take.mid"), "*.mid");
+    juce::Component::SafePointer<TakeClip> safe(this);
+    fileChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+                                 juce::FileBrowserComponent::warnAboutOverwriting,
+                             [safe](const juce::FileChooser& chooser) {
+                                 auto file = chooser.getResult();
+                                 if (safe == nullptr || file == juce::File()) return;
+                                 if (!file.hasFileExtension(".mid;.midi")) file = file.withFileExtension(".mid");
+                                 juce::String error;
+                                 if (!midiexport::write(safe->jazz.collectTake(), file, error))
+                                     juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+                                                                            "Couldn't save the take", error);
+                             });
 }
 
 // ---------------------------------------------------------------------------------------------- ZoneKeyboard
@@ -439,31 +599,31 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
     title.setText("JAZZSTER", juce::dontSendNotification);
     title.setFont(font(22.0f, true));
     title.setColour(juce::Label::textColourId, Colours::accent);
-    addAndMakeVisible(title);
+    canvas.addAndMakeVisible(title);
 
     styleCombo(presetBox);
     presetBox.setTooltip("Presets: chords, voicings, key and playing controls");
     presetBox.onChange = [this] { choosePreset(); };
-    addAndMakeVisible(presetBox);
+    canvas.addAndMakeVisible(presetBox);
     styleButton(savePresetButton);
     savePresetButton.onClick = [this] { savePreset(); };
-    addAndMakeVisible(savePresetButton);
+    canvas.addAndMakeVisible(savePresetButton);
     rebuildPresetList();
 
     keyLabel.setText("Key", juce::dontSendNotification);
     keyLabel.setColour(juce::Label::textColourId, Colours::muted);
     keyLabel.setJustificationType(juce::Justification::centredRight);
-    addAndMakeVisible(keyLabel);
+    canvas.addAndMakeVisible(keyLabel);
 
     keyBox.addItemList(p.parameters().getParameter(ParamIDs::key)->getAllValueStrings(), 1);
     styleCombo(keyBox);
-    addAndMakeVisible(keyBox);
+    canvas.addAndMakeVisible(keyBox);
     keyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         p.parameters(), ParamIDs::key, keyBox);
 
     styleButton(settingsButton);
     settingsButton.onClick = [this] { showSettingsMenu(); };
-    addAndMakeVisible(settingsButton);
+    canvas.addAndMakeVisible(settingsButton);
 
     styleButton(learnButton);
     learnButton.setClickingTogglesState(true);
@@ -472,27 +632,27 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
         if (!learnButton.getToggleState()) jazz.engine().armLearn(-1);
         timerCallback();
     };
-    addAndMakeVisible(learnButton);
+    canvas.addAndMakeVisible(learnButton);
 
     for (int s = 0; s < chordcore::kNumSlots; ++s) {
         pads[static_cast<std::size_t>(s)] = std::make_unique<SlotPad>(*this, p, uiPalette, s);
         pads[static_cast<std::size_t>(s)]->setTooltip("Click to play. Right-click to edit. Drag onto another pad to swap.");
-        addAndMakeVisible(*pads[static_cast<std::size_t>(s)]);
+        canvas.addAndMakeVisible(*pads[static_cast<std::size_t>(s)]);
     }
 
     chordNameLabel.setFont(font(28.0f, true));
     chordNameLabel.setColour(juce::Label::textColourId, Colours::text);
     chordNameLabel.setJustificationType(juce::Justification::centred);
-    addAndMakeVisible(chordNameLabel);
+    canvas.addAndMakeVisible(chordNameLabel);
 
     chordInfoLabel.setFont(font(13.0f));
     chordInfoLabel.setColour(juce::Label::textColourId, Colours::muted);
     chordInfoLabel.setJustificationType(juce::Justification::centred);
-    addAndMakeVisible(chordInfoLabel);
+    canvas.addAndMakeVisible(chordInfoLabel);
 
     for (auto* b : {&prevVariation, &nextVariation}) {
         styleButton(*b);
-        addAndMakeVisible(*b);
+        canvas.addAndMakeVisible(*b);
     }
     prevVariation.onClick = [this] { stepVariation(-1); };
     nextVariation.onClick = [this] { stepVariation(+1); };
@@ -511,7 +671,7 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
         k.slider.setColour(juce::Slider::textBoxTextColourId, Colours::muted);
         k.slider.setColour(juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
         k.slider.setTextBoxStyle(juce::Slider::TextBoxBelow, false, 84, 18);
-        addAndMakeVisible(k.slider);
+        canvas.addAndMakeVisible(k.slider);
         k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
             p.parameters(), knobDefs[i].first, k.slider);
 
@@ -519,52 +679,72 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
         k.label.setJustificationType(juce::Justification::centred);
         k.label.setColour(juce::Label::textColourId, Colours::text);
         k.label.setFont(font(13.0f, true));
-        addAndMakeVisible(k.label);
+        canvas.addAndMakeVisible(k.label);
     }
     knobs[1].slider.setDoubleClickReturnValue(true, 0.0);  // double-click Curve to reset it to even
 
     directionLabel.setText("Direction", juce::dontSendNotification);
     directionLabel.setFont(font(13.0f, true));
     directionLabel.setColour(juce::Label::textColourId, Colours::text);
-    addAndMakeVisible(directionLabel);
+    canvas.addAndMakeVisible(directionLabel);
     directionBox.addItemList(p.parameters().getParameter(ParamIDs::cascadeDirection)->getAllValueStrings(), 1);
     styleCombo(directionBox);
-    addAndMakeVisible(directionBox);
+    canvas.addAndMakeVisible(directionBox);
     directionAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         p.parameters(), ParamIDs::cascadeDirection, directionBox);
 
     modWheelToggle.setColour(juce::ToggleButton::textColourId, Colours::text);
     modWheelToggle.setColour(juce::ToggleButton::tickColourId, Colours::accent);
     modWheelToggle.setColour(juce::ToggleButton::tickDisabledColourId, Colours::muted);
-    addAndMakeVisible(modWheelToggle);
+    canvas.addAndMakeVisible(modWheelToggle);
     modWheelAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment>(
         p.parameters(), ParamIDs::modWheel, modWheelToggle);
 
     for (auto& card : modulationCards) {
         card = std::make_unique<ModulationCard>(p);
-        addAndMakeVisible(*card);
+        canvas.addAndMakeVisible(*card);
     }
     modulationHint.setFont(font(11.0f, true));
     modulationHint.setColour(juce::Label::textColourId, Colours::muted);
-    addAndMakeVisible(modulationHint);
+    canvas.addAndMakeVisible(modulationHint);
 
     voicingPreview.setAvailableRange(28, 96);
     voicingPreview.setInterceptsMouseClicks(false, false);
     voicingPreview.setColour(juce::MidiKeyboardComponent::keyDownOverlayColourId, Colours::accent);
     voicingPreview.setOctaveForMiddleC(4);
-    addAndMakeVisible(voicingPreview);
+    canvas.addAndMakeVisible(voicingPreview);
 
     triggerKeyboard.setAvailableRange(24, 96);
     triggerKeyboard.setColour(juce::MidiKeyboardComponent::keyDownOverlayColourId, Colours::accent.darker(0.3f));
     triggerKeyboard.setOctaveForMiddleC(4);
-    addAndMakeVisible(triggerKeyboard);
+    canvas.addAndMakeVisible(triggerKeyboard);
 
     hintLabel.setFont(font(12.0f));
     hintLabel.setColour(juce::Label::textColourId, Colours::muted);
     hintLabel.setJustificationType(juce::Justification::centred);
-    addAndMakeVisible(hintLabel);
+    canvas.addAndMakeVisible(hintLabel);
 
-    setSize(kWidth, kHeight);
+    styleButton(recordButton);
+    recordButton.setTooltip("Record what Jazzster plays. Recording follows the host's tempo and bars when it is playing.");
+    recordButton.onClick = [this] {
+        if (jazz.isRecording()) jazz.stopRecording();
+        else jazz.startRecording();
+        timerCallback();
+    };
+    canvas.addAndMakeVisible(recordButton);
+    canvas.addAndMakeVisible(takeClip);
+
+    canvas.onPaint = [this](juce::Graphics& g) { paintCanvas(g); };
+    addAndMakeVisible(canvas);
+    layoutCanvas();
+
+    // Resizable at a fixed aspect ratio: the canvas is laid out at design size and scaled as a whole.
+    // Read the saved scale first: setting the limits resizes the (still empty) editor, which overwrites it.
+    const float scale = jazz.editorScale();
+    setResizable(true, true);
+    setResizeLimits(kWidth * 6 / 10, kHeight * 6 / 10, kWidth * 2, kHeight * 2);
+    getConstrainer()->setFixedAspectRatio(static_cast<double>(kWidth) / kHeight);
+    setSize(juce::roundToInt(kWidth * scale), juce::roundToInt(kHeight * scale));
     timerCallback();
     startTimerHz(30);
 }
@@ -574,13 +754,15 @@ JazzsterEditor::~JazzsterEditor() {
     jazz.engine().armLearn(-1);
 }
 
-juce::Rectangle<int> JazzsterEditor::paletteArea() const { return {kMargin, 64, getWidth() - 2 * kMargin, 248}; }
+juce::Rectangle<int> JazzsterEditor::paletteArea() const { return {kMargin, 64, kWidth - 2 * kMargin, 248}; }
 
 juce::Rectangle<int> JazzsterEditor::bottomPanel() const {
-    return {kMargin, kBottomPanelY, getWidth() - 2 * kMargin, kBottomPanelH};
+    return {kMargin, kBottomPanelY, kWidth - 2 * kMargin, kBottomPanelH};
 }
 
-void JazzsterEditor::paint(juce::Graphics& g) {
+void JazzsterEditor::paint(juce::Graphics& g) { g.fillAll(Colours::background); }
+
+void JazzsterEditor::paintCanvas(juce::Graphics& g) {
     g.fillAll(Colours::background);
 
     // Caption each block of pads by its colour group, when all its pads share one.
@@ -599,14 +781,16 @@ void JazzsterEditor::paint(juce::Graphics& g) {
 
     caption(g, "VOICING", kMargin, kVoicingCaptionY);
     caption(g, "TRIGGER KEYBOARD", kMargin, kTriggerCaptionY);
+    caption(g, "RECORD MIDI", kRecordX, kModulationCaptionY);
 }
 
-void JazzsterEditor::resized() {
+void JazzsterEditor::layoutCanvas() {
+    canvas.setSize(kWidth, kHeight);
     title.setBounds(kMargin, 14, 140, 32);
     presetBox.setBounds(170, 16, 220, 28);
     savePresetButton.setBounds(presetBox.getRight() + 6, 16, 56, 28);
 
-    keyBox.setBounds(getWidth() - kMargin - 160, 16, 160, 28);
+    keyBox.setBounds(kWidth - kMargin - 160, 16, 160, 28);
     keyLabel.setBounds(keyBox.getX() - 50, 16, 44, 28);
     learnButton.setBounds(keyLabel.getX() - 24 - 100, 16, 100, 28);
     settingsButton.setBounds(learnButton.getX() - 8 - 84, 16, 84, 28);
@@ -649,16 +833,27 @@ void JazzsterEditor::resized() {
     }
 
     // Suggested key changes.
-    modulationHint.setBounds(kMargin - 4, kModulationCaptionY - 2, getWidth() - 2 * kMargin, 18);
-    auto cards = juce::Rectangle<int>(kMargin, kModulationCardsY, getWidth() - 2 * kMargin, kModulationCardsH);
+    modulationHint.setBounds(kMargin - 4, kModulationCaptionY - 2, kRecordX - kMargin - 10, 18);
+    auto cards = juce::Rectangle<int>(kMargin, kModulationCardsY, kRecordX - kMargin - 14, kModulationCardsH);
     const int cardW = cards.getWidth() / chordcore::kMaxModulationSuggestions;
     for (auto& card : modulationCards) card->setBounds(cards.removeFromLeft(cardW).reduced(3, 0));
 
-    voicingPreview.setBounds(kMargin, kVoicingY, getWidth() - 2 * kMargin, 46);
+    // Record button and the take, which can be dragged into the DAW.
+    recordButton.setBounds(kRecordX, kModulationCardsY + 2, 86, kModulationCardsH - 4);
+    takeClip.setBounds(recordButton.getRight() + 8, kModulationCardsY, kWidth - kMargin - recordButton.getRight() - 8,
+                       kModulationCardsH);
+
+    voicingPreview.setBounds(kMargin, kVoicingY, kWidth - 2 * kMargin, 46);
     voicingPreview.setKeyWidth(static_cast<float>(voicingPreview.getWidth()) / 40.0f);  // 68 notes = 40 white keys
-    triggerKeyboard.setBounds(kMargin, kTriggerY, getWidth() - 2 * kMargin, 50);
+    triggerKeyboard.setBounds(kMargin, kTriggerY, kWidth - 2 * kMargin, 50);
     triggerKeyboard.setKeyWidth(static_cast<float>(triggerKeyboard.getWidth()) / 43.0f);  // C1..C7 = 43 white keys
-    hintLabel.setBounds(kMargin, getHeight() - 20, getWidth() - 2 * kMargin, 18);
+    hintLabel.setBounds(kMargin, kHeight - 20, kWidth - 2 * kMargin, 18);
+}
+
+void JazzsterEditor::resized() {
+    const float scale = static_cast<float>(getWidth()) / static_cast<float>(kWidth);
+    canvas.setTransform(juce::AffineTransform::scale(scale));
+    jazz.setEditorScale(scale);
 }
 
 void JazzsterEditor::editLayout(const std::function<void(chordcore::PaletteLayout&)>& edit) {
@@ -857,11 +1052,21 @@ void JazzsterEditor::updateModulations(int current) {
         modulationCards[static_cast<std::size_t>(i)]->setSuggestion(i < n ? &found[static_cast<std::size_t>(i)] : nullptr);
 }
 
+void JazzsterEditor::updateRecording() {
+    const auto& take = jazz.collectTake();
+    const bool recording = jazz.isRecording();
+    recordButton.setButtonText(juce::String::fromUTF8(recording ? "\xe2\x96\xa0  Stop" : "\xe2\x97\x8f  Record"));
+    recordButton.setColour(juce::TextButton::buttonColourId,
+                           recording ? Colours::recording.darker(0.2f) : Colours::panel.brighter(0.15f));
+    recordButton.setColour(juce::TextButton::textColourOffId, recording ? Colours::text : Colours::recording.brighter(0.3f));
+    takeClip.update(take, recording);
+}
+
 void JazzsterEditor::timerCallback() {
     if (jazz.paletteVersion() != uiPaletteVersion) {
         uiPaletteVersion = jazz.paletteVersion();
         uiPalette = chordcore::Palette(jazz.paletteLayout(), jazz.voicingLibrary(), jazz.currentKeyIndex());
-        repaint();  // group captions
+        canvas.repaint();  // group captions
     }
     uiPalette.setKey(jazz.currentKeyIndex());
 
@@ -904,6 +1109,7 @@ void JazzsterEditor::timerCallback() {
         triggerKeyboard.repaint();
     }
     hintLabel.setText(mappingHint(), juce::dontSendNotification);
+    updateRecording();
     updateModulations(current >= 0 && !uiPalette.isEmpty(current) ? current : -1);
 
     if (current < 0 || uiPalette.isEmpty(current)) {

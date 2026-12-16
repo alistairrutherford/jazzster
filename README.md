@@ -3,7 +3,7 @@
 A playable jazz-chord instrument plugin (VST3 / AU / Standalone). Each key plays a full, voiced jazz chord in the
 key you choose. See [PLAN.md](PLAN.md) for the full roadmap.
 
-## Status: milestone 3
+## Status: milestone 4
 
 - 22-pad chord palette per key: 7 diatonic, 4 borrowed, 7 colour and 4 secondary-dominant chords.
 - 4 voicing variations per chord, all placed around middle C so any chord can follow any other.
@@ -23,7 +23,14 @@ key you choose. See [PLAN.md](PLAN.md) for the full roadmap.
   export or drop a **voicing library** (JSON). A loaded library is saved with your project.
 - **Learn keys** moves any chord to any key: click a pad, then press a key. The map, palette and variations are
   saved with your project.
-- A built-in synthesised piano with reverb, plus MIDI out for DAWs that can record a plugin's MIDI.
+- **Record MIDI:** press **Record**, play, press **Stop**. The take appears as a small piano roll: **drag it into
+  your DAW** to drop it in as a MIDI clip, or click it to save a `.mid` file or clear it. Recording captures
+  exactly what Jazzster plays (chords, cascades, pass-through notes, pedal). While the host is playing, the take
+  follows its tempo and keeps its place in the bar; otherwise it starts at the first note. Takes are rounded up
+  to whole bars.
+- **Resizable window:** drag the bottom-right corner (60% to 200%). The size is saved with your project.
+- A built-in synthesised piano with reverb, plus MIDI out for DAWs that can record a plugin's MIDI. In DAWs that
+  can't (e.g. Ableton Live), use Record and drag the take into a MIDI track.
 - The built-in voicings are still a **generated starter set**: textbook jazz shapes with humanised velocity and
   timing. Record your own with the voicing tool below and load them from the Settings menu.
 
@@ -100,12 +107,15 @@ The standalone app is at `build/plugin/plugin/Jazzster_artefacts/Release/Standal
 
 ## Layout
 
-- `chordcore/`: pure C++ music theory, voicing library, palette and real-time chord engine (no JUCE).
-- `plugin/`: the JUCE plugin: processor, synthesised piano, editor, presets, library files and recording import.
+- `chordcore/`: pure C++ music theory, voicing library, palette, key-change suggestions, real-time chord engine and
+  take recorder (no JUCE).
+- `plugin/`: the JUCE plugin: processor, synthesised piano, editor, presets, library files, recording import and
+  MIDI export.
 - `tests/`: Catch2 tests for chordcore.
 - `tools/render.cpp`: headless smoke test. It plays a ii-V-I-vi through the real processor, checks the audio and
-  MIDI out, the state, preset and voicing-library round trips and the recording import, and writes `render.wav`,
-  `render.mid` and `editor.png`. Run it with
+  MIDI out, the state, preset and voicing-library round trips, the recording import, and a take recorded against
+  a simulated host transport. It writes `render.wav`, `render.mid`, `take.mid`, `editor.png` and `editor-large.png`
+  (the window at 150%). Run it with
   `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render`.
 - `tools/voicings.cpp`: the voicing-library tool described above.
 # jazzster

@@ -21,7 +21,8 @@ target_sources(Jazzster PRIVATE
     Source/PluginEditor.cpp
     Source/PianoSynth.cpp
     Source/LibraryIO.cpp
-    Source/Presets.cpp)
+    Source/Presets.cpp
+    Source/MidiExport.cpp)
 
 target_compile_definitions(Jazzster PUBLIC
     JUCE_WEB_BROWSER=0

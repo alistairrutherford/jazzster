@@ -17,6 +17,7 @@ inline const juce::Colour text{0xffefe6da};
 inline const juce::Colour muted{0xff9b8f80};
 inline const juce::Colour accent{0xffe3a450};
 inline const juce::Colour variationZone{0xff5b8fd6};
+inline const juce::Colour recording{0xffd65b5b};
 }  // namespace Colours
 
 class JazzsterEditor;
@@ -91,6 +92,47 @@ private:
     chordcore::ModulationSuggestion suggestion;
 };
 
+/**
+ * The recorded take, drawn as a small piano roll. Drag it into the DAW to drop it in as a MIDI clip;
+ * click it for Save and Clear.
+ */
+class TakeClip : public juce::Component, public juce::SettableTooltipClient {
+public:
+    explicit TakeClip(JazzsterProcessor& p);
+    /** Refreshes from the processor's take; cheap when nothing changed. */
+    void update(const chordcore::Take& take, bool recording);
+    void paint(juce::Graphics&) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+
+private:
+    struct Note {
+        double start, end;
+        int pitch;
+    };
+    void showMenu();
+    void saveAs();
+
+    JazzsterProcessor& jazz;
+    chordcore::Take shown;  // finalised
+    std::vector<Note> notes;
+    std::size_t seenEvents = static_cast<std::size_t>(-1);
+    double seenEnd = -1.0;
+    bool recording = false;
+    bool dragStarted = false;
+    std::unique_ptr<juce::FileChooser> fileChooser;
+};
+
+/** Holds the whole UI at its design size; the editor scales it to the window. */
+class ScaledCanvas : public juce::Component {
+public:
+    std::function<void(juce::Graphics&)> onPaint;
+    void paint(juce::Graphics& g) override {
+        if (onPaint) onPaint(g);
+    }
+};
+
 /** A keyboard that tints the chord-trigger and variation keys of the current key map. */
 class ZoneKeyboard : public juce::MidiKeyboardComponent {
 public:
@@ -123,6 +165,9 @@ public:
 
 private:
     void timerCallback() override;
+    void layoutCanvas();
+    void paintCanvas(juce::Graphics&);
+    void updateRecording();
     void stepVariation(int delta);
     void showSettingsMenu();
     void rebuildPresetList();
@@ -142,6 +187,7 @@ private:
     };
 
     JazzsterProcessor& jazz;
+    ScaledCanvas canvas;
     chordcore::Palette uiPalette;  // UI-thread copy; the audio thread has its own
     int uiPaletteVersion = -1;
 
@@ -173,6 +219,9 @@ private:
     juce::MidiKeyboardComponent voicingPreview;
     ZoneKeyboard triggerKeyboard;
     juce::Label hintLabel;
+
+    juce::TextButton recordButton;
+    TakeClip takeClip{jazz};
 
     std::unique_ptr<juce::FileChooser> fileChooser;
     juce::TooltipWindow tooltipWindow{this, 700};

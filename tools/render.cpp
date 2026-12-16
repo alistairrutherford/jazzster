@@ -1,9 +1,11 @@
 // Offline smoke test for the plugin: plays a ii-V-I-vi through the real processor, checks the
-// audio and MIDI output, and writes render.wav, render.mid and editor.png to the output folder.
+// audio and MIDI output, records it as a take, and writes render.wav, render.mid, take.mid,
+// editor.png and editor-large.png to the output folder.
 //
 // Usage: jazzster_render [output-folder]
 
 #include "LibraryIO.h"
+#include "MidiExport.h"
 #include "PluginEditor.h"
 #include "PluginProcessor.h"
 #include "Presets.h"
@@ -24,6 +26,25 @@ constexpr int kBlock = 512;
 struct Hit {
     double start, end;  // seconds; end < 0 means "still held"
     int note, velocity;
+};
+
+/** A host transport playing at a fixed tempo, starting `startPpq` beats into the song. */
+struct FakeHost : juce::AudioPlayHead {
+    double bpm = 100.0;
+    double startPpq = 6.0;  // half way through bar 2 of 4/4
+    juce::int64 sample = 0;
+
+    juce::Optional<PositionInfo> getPosition() const override {
+        PositionInfo info;
+        const double ppq = startPpq + static_cast<double>(sample) / kRate * bpm / 60.0;
+        info.setBpm(bpm);
+        info.setIsPlaying(true);
+        info.setTimeInSamples(sample);
+        info.setPpqPosition(ppq);
+        info.setTimeSignature(juce::AudioPlayHead::TimeSignature{4, 4});
+        info.setPpqPositionOfLastBarStart(std::floor(ppq / 4.0) * 4.0);
+        return info;
+    }
 };
 
 void setParam(JazzsterProcessor& p, const char* id, float value) {
@@ -62,6 +83,11 @@ int main(int argc, char** argv) {
     juce::AudioBuffer<float> block(2, kBlock);
     juce::MidiBuffer midi;
 
+    // Record the whole performance, as if the host were playing.
+    FakeHost host;
+    proc.setPlayHead(&host);
+    proc.startRecording();
+
     for (int start = 0; start < totalSamples; start += kBlock) {
         const int n = std::min(kBlock, totalSamples - start);
         midi.clear();
@@ -75,6 +101,7 @@ int main(int argc, char** argv) {
 
         block.setSize(2, n, false, false, true);
         proc.processBlock(block, midi);
+        host.sample += n;
 
         for (int ch = 0; ch < 2; ++ch) rendered.copyFrom(ch, start, block, ch, 0, n);
         for (const auto meta : midi) {
@@ -84,6 +111,16 @@ int main(int argc, char** argv) {
         }
     }
     midiOut.updateMatchedPairs();
+
+    // Stop recording; the stop takes effect on the next block.
+    proc.stopRecording();
+    {
+        juce::AudioBuffer<float> scratch(2, kBlock);
+        juce::MidiBuffer none;
+        proc.processBlock(scratch, none);
+        host.sample += kBlock;
+    }
+    proc.setPlayHead(nullptr);
 
     // ---- Checks
     int failures = 0;
@@ -153,6 +190,74 @@ int main(int argc, char** argv) {
         check(juce::approximatelyEqual(value(ParamIDs::cascadeDirection), 2.0f) &&
                   std::abs(value(ParamIDs::cascadeCurve) - 0.5f) < 0.01f,
               "state keeps cascade direction and curve");
+    }
+
+    // ---- M4: recording and MIDI export
+    {
+        const auto& take = proc.collectTake();
+        check(!proc.isRecording() && !take.recording, "recording stopped");
+        check(take.hostSynced && juce::approximatelyEqual(take.bpm, 100.0), "take follows the host tempo");
+        check(take.numNotes() == noteOns, "take has every note sent out (" + juce::String(take.numNotes()) + ")");
+        const auto done = take.finalised();
+        double firstOn = -1.0;
+        for (const auto& e : done.events)
+            if (e.isNoteOn()) {
+                firstOn = e.beat;
+                break;
+            }
+        // The host was 2 beats into bar 2 when recording started, so the first chord lands on beat 2 of the clip.
+        check(firstOn >= 2.0 && firstOn < 2.1, "take keeps its place in the bar (first note at beat " + juce::String(firstOn, 3) + ")");
+        // 7.5 s + one block at 100 bpm = 12.6 beats after beat 2 -> 14.6 beats -> 4 bars.
+        check(juce::approximatelyEqual(done.lengthBeats(), 16.0), "take is rounded to whole bars (" + midiexport::describe(done) + ")");
+
+        juce::String error;
+        const auto takeFile = outDir.getChildFile("take.mid");
+        check(midiexport::write(take, takeFile, error), "wrote take.mid " + error);
+        juce::MidiFile parsed;
+        juce::FileInputStream in(takeFile);
+        const bool read = in.openedOk() && parsed.readFrom(in);
+        int ons = 0, offs = 0, tempoMicros = 0;
+        double lastTick = 0.0;
+        if (read && parsed.getNumTracks() == 1) {
+            const auto* track = parsed.getTrack(0);
+            for (const auto* holder : *track) {
+                const auto& m = holder->message;
+                ons += m.isNoteOn();
+                offs += m.isNoteOff();
+                if (m.isTempoMetaEvent()) tempoMicros = juce::roundToInt(m.getTempoSecondsPerQuarterNote() * 1e6);
+                lastTick = std::max(lastTick, m.getTimeStamp());
+            }
+        }
+        check(read && parsed.getTimeFormat() == midiexport::kTicksPerQuarterNote, "take.mid reads back, 960 ticks per beat");
+        check(ons == noteOns && offs == noteOns, "every note in take.mid has a note-off (" + juce::String(ons) + " on, " + juce::String(offs) + " off)");
+        check(tempoMicros == 600000, "take.mid is at 100 bpm");
+        check(juce::approximatelyEqual(lastTick, 16.0 * midiexport::kTicksPerQuarterNote), "take.mid lasts 4 bars");
+
+        const auto dragFile = midiexport::writeForDrag(take, error);
+        check(dragFile.existsAsFile() && dragFile.getSize() == takeFile.getSize(), "writes a temp file for dragging " + error);
+        dragFile.deleteFile();
+
+        // Free-running take (no host transport): starts at its first note.
+        JazzsterProcessor solo;
+        solo.setPlayConfigDetails(0, 2, kRate, kBlock);
+        solo.prepareToPlay(kRate, kBlock);
+        solo.startRecording();
+        juce::AudioBuffer<float> scratch(2, kBlock);
+        for (int b = 0; b < 40; ++b) {
+            juce::MidiBuffer in2;
+            if (b == 20) in2.addEvent(juce::MidiMessage::noteOn(1, CE::kFirstSlotNote, static_cast<juce::uint8>(100)), 0);
+            if (b == 30) in2.addEvent(juce::MidiMessage::noteOff(1, CE::kFirstSlotNote), 0);
+            solo.processBlock(scratch, in2);
+        }
+        solo.stopRecording();
+        juce::MidiBuffer none;
+        solo.processBlock(scratch, none);
+        const auto soloTake = solo.collectTake().finalised();
+        check(!soloTake.hostSynced && soloTake.hasNotes() && soloTake.events.front().beat < 0.01 &&
+                  juce::approximatelyEqual(soloTake.lengthBeats(), 4.0),
+              "free-running take starts at its first note (" + midiexport::describe(soloTake) + ")");
+        solo.clearTake();
+        check(!solo.collectTake().hasNotes(), "clearing the take empties it");
     }
 
     // ---- M3: presets
@@ -324,14 +429,31 @@ int main(int argc, char** argv) {
         out.truncate();
         check(file.writeTo(out), "wrote render.mid");
     }
-    {
-        std::unique_ptr<juce::AudioProcessorEditor> editor(proc.createEditor());
-        const auto image = editor->createComponentSnapshot(editor->getLocalBounds(), true, 1.0f);
+    auto snapshot = [&](juce::AudioProcessorEditor& editor, const juce::String& name) {
+        const auto image = editor.createComponentSnapshot(editor.getLocalBounds(), true, 1.0f);
         juce::PNGImageFormat png;
-        juce::FileOutputStream out(outDir.getChildFile("editor.png"));
+        juce::FileOutputStream out(outDir.getChildFile(name));
         out.setPosition(0);
         out.truncate();
-        check(png.writeImageToStream(image, out), "wrote editor.png");
+        check(png.writeImageToStream(image, out), "wrote " + name + " (" + juce::String(image.getWidth()) + "x" +
+                                                      juce::String(image.getHeight()) + ")");
+    };
+    {
+        std::unique_ptr<juce::AudioProcessorEditor> editor(proc.createEditor());
+        snapshot(*editor, "editor.png");
+
+        // Resizing keeps the aspect ratio, and the size is saved with the project.
+        editor->setSize(1470, 1086);
+        check(std::abs(editor->getWidth() * 724 - editor->getHeight() * 980) < 980, "resizing keeps the aspect ratio");
+        check(std::abs(proc.editorScale() - 1.5f) < 0.01f, "the editor scale follows the window size");
+        snapshot(*editor, "editor-large.png");
+
+        juce::MemoryBlock saved;
+        proc.getStateInformation(saved);
+        JazzsterProcessor restored;
+        restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        std::unique_ptr<juce::AudioProcessorEditor> reopened(restored.createEditor());
+        check(reopened->getWidth() == editor->getWidth(), "the editor reopens at the saved size");
     }
 
     std::cout << (failures == 0 ? "ALL CHECKS PASSED" : "SOME CHECKS FAILED") << "\n";

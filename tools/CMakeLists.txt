@@ -8,6 +8,7 @@ target_sources(jazzster_render PRIVATE
     ${PROJECT_SOURCE_DIR}/plugin/Source/PianoSynth.cpp
     ${PROJECT_SOURCE_DIR}/plugin/Source/LibraryIO.cpp
     ${PROJECT_SOURCE_DIR}/plugin/Source/Presets.cpp
+    ${PROJECT_SOURCE_DIR}/plugin/Source/MidiExport.cpp
     ${PROJECT_SOURCE_DIR}/plugin/Source/VoicingImport.cpp)
 
 target_include_directories(jazzster_render PRIVATE ${PROJECT_SOURCE_DIR}/plugin/Source)

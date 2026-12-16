@@ -25,6 +25,41 @@ JazzsterProcessor::JazzsterProcessor()
 
     chordEngine.setKey(currentKeyIndex());
     publishPalette();
+    startTimerHz(10);  // keeps the recorder's queue drained while the editor is closed
+}
+
+const chordcore::Take& JazzsterProcessor::collectTake() {
+    recorder.drainInto(take);
+    return take;
+}
+
+void JazzsterProcessor::clearTake() {
+    recorder.stop();
+    recorder.drainInto(take);
+    take = chordcore::Take{};
+}
+
+chordcore::HostTiming JazzsterProcessor::hostTiming() {
+    chordcore::HostTiming timing;
+    auto* playHead = getPlayHead();
+    if (playHead == nullptr) return timing;
+    const auto position = playHead->getPosition();
+    if (!position.hasValue()) return timing;
+
+    if (const auto bpm = position->getBpm(); bpm.hasValue() && *bpm > 0.0) timing.bpm = *bpm;
+    if (const auto sig = position->getTimeSignature(); sig.hasValue() && sig->numerator > 0 && sig->denominator > 0) {
+        timing.timeSigNumerator = sig->numerator;
+        timing.timeSigDenominator = sig->denominator;
+    }
+    const auto ppq = position->getPpqPosition();
+    if (position->getIsPlaying() && ppq.hasValue()) {
+        timing.playing = true;
+        timing.ppqPosition = *ppq;
+        const double beatsPerBar = timing.timeSigNumerator * 4.0 / timing.timeSigDenominator;
+        timing.barStartPpq = position->getPpqPositionOfLastBarStart().orFallback(std::floor(*ppq / beatsPerBar) * beatsPerBar);
+        if (timing.barStartPpq > timing.ppqPosition) timing.barStartPpq = std::floor(*ppq / beatsPerBar) * beatsPerBar;
+    }
+    return timing;
 }
 
 void JazzsterProcessor::setParameterValue(const char* id, float value) {
@@ -182,6 +217,8 @@ void JazzsterProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
 
+    recorder.beginBlock(hostTiming(), getSampleRate());
+
     // Mix in notes clicked on the UI, and track what is being played in.
     inputKeyboard.processNextMidiBuffer(midi, 0, numSamples, true);
     updateEngineParams();
@@ -211,6 +248,13 @@ void JazzsterProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     }
     midi.swapWith(outMidi);
 
+    // Record what the plugin sends out: generated chords, pass-through notes and controllers.
+    for (const auto meta : midi)
+        if (meta.numBytes >= 1 && meta.numBytes <= 3)
+            recorder.record(meta.samplePosition, meta.data[0], meta.numBytes > 1 ? meta.data[1] : 0,
+                            meta.numBytes > 2 ? meta.data[2] : 0);
+    recorder.endBlock(numSamples);
+
     outputKeyboard.processNextMidiBuffer(midi, 0, numSamples, false);
     synth.renderNextBlock(buffer, midi, 0, numSamples);
 
@@ -234,6 +278,7 @@ void JazzsterProcessor::getStateInformation(juce::MemoryBlock& destData) {
     juce::StringArray variations;
     for (int s = 0; s < chordcore::kNumSlots; ++s) variations.add(juce::String(chordEngine.variation(s)));
     state.setProperty("variations", variations.joinIntoString(","), nullptr);
+    state.setProperty("uiScale", uiScale, nullptr);
 
     juce::StringArray slotNotes;
     for (int s = 0; s < chordcore::kNumSlots; ++s) slotNotes.add(juce::String(chordEngine.slotNote(s)));
@@ -279,6 +324,7 @@ void JazzsterProcessor::setStateInformation(const void* data, int sizeInBytes) {
         customLibraryJson.clear();
     }
     currentPresetName = state.getProperty("presetName", "Standard").toString();
+    setEditorScale(static_cast<float>(state.getProperty("uiScale", 1.0f)));
     presetModified = static_cast<bool>(state.getProperty("presetModified", false));
     for (const char* prop : {"palette", "voicingLibrary", "presetName", "presetModified"}) state.removeProperty(prop, nullptr);
 
