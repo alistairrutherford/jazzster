@@ -7,6 +7,11 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# Read every source file as UTF-8 (MSVC otherwise uses the system code page).
+if(MSVC)
+    add_compile_options(/utf-8)
+endif()
+
 option(JAZZSTER_BUILD_PLUGIN "Build the JUCE plugin" ON)
 option(JAZZSTER_BUILD_TESTS  "Build the chordcore unit tests" ON)
 option(JAZZSTER_COPY_PLUGINS  "Install the built AU/VST3 into ~/Library/Audio/Plug-Ins after each build" ON)

@@ -10,6 +10,7 @@
 //
 // Usage: jazzster_stress [--quick]
 
+#include "CheckReport.h"
 #include "LibraryIO.h"
 #include "PluginProcessor.h"
 #include "Presets.h"
@@ -68,7 +69,10 @@ void relaunchWithHook(char** argv) {
 int failures = 0;
 void check(bool ok, const juce::String& what) {
     std::cout << (ok ? "  ok    " : "  FAIL  ") << what << std::endl;
-    if (!ok) ++failures;
+    if (!ok) {
+        ++failures;
+        checkreport::annotate("error", "jazzster_stress", what);
+    }
 }
 
 void setParam(JazzsterProcessor& p, const char* id, float value) { p.setParameterValue(id, value); }
@@ -316,7 +320,17 @@ void measureCpu(double rate, int blockSize, double seconds) {
               << "% (worst) of their time budget\n";
     // The worst single block is measured on a normal (not real-time) thread, so the OS can pre-empt it:
     // judge by the 99.9th percentile.
-    check(load < 15.0 && percentile(0.999) < 50.0, "CPU load is comfortably real-time");
+    const juce::String summary = juce::String(rate / 1000.0) + " kHz, " + juce::String(blockSize) + "-sample blocks: " +
+                                 juce::String(load, 2) + "% average, " + juce::String(percentile(0.999), 1) +
+                                 "% of the block budget at the 99.9th percentile";
+    const bool fast = load < 15.0 && percentile(0.999) < 50.0;
+    if (checkreport::onGitHubActions()) {
+        // Shared CI machines are too noisy to fail a build on timing: report it instead.
+        std::cout << (fast ? "  ok    " : "  WARN  ") << "CPU load is comfortably real-time\n";
+        checkreport::annotate(fast ? "notice" : "warning", "jazzster_stress CPU", summary);
+    } else {
+        check(fast, "CPU load is comfortably real-time");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------- robustness

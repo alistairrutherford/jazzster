@@ -4,6 +4,7 @@
 //
 // Usage: jazzster_render [output-folder]
 
+#include "CheckReport.h"
 #include "LibraryIO.h"
 #include "MidiExport.h"
 #include "PluginEditor.h"
@@ -126,7 +127,10 @@ int main(int argc, char** argv) {
     int failures = 0;
     auto check = [&](bool ok, const juce::String& what) {
         std::cout << (ok ? "  ok    " : "  FAIL  ") << what << "\n";
-        if (!ok) ++failures;
+        if (!ok) {
+            ++failures;
+            checkreport::annotate("error", "jazzster_render", what);
+        }
     };
 
     bool finite = true;
