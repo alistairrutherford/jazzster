@@ -3,7 +3,7 @@
 A playable jazz-chord instrument plugin (VST3 / AU / Standalone). Each key plays a full, voiced jazz chord in the
 key you choose. See [PLAN.md](PLAN.md) for the full roadmap.
 
-## Status: 1.0 release candidate (milestone 5)
+## Status: milestone 6 (chord-sequence lane)
 
 - 22-pad chord palette per key: 7 diatonic, 4 borrowed, 7 colour and 4 secondary-dominant chords.
 - 4 voicing variations per chord, all placed around middle C so any chord can follow any other.
@@ -28,6 +28,14 @@ key you choose. See [PLAN.md](PLAN.md) for the full roadmap.
   exactly what Jazzster plays (chords, cascades, pass-through notes, pedal). While the host is playing, the take
   follows its tempo and keeps its place in the bar; otherwise it starts at the first note. Takes are rounded up
   to whole bars.
+- **Chord sequence:** build a progression under the key-change cards. **Drag pads onto the lane**, or turn on
+  **Capture** and play: each chord you play (pads or trigger keys) is added at the end. Click a step to hear it,
+  drag it to move it, drag its right edge to change its length (whole beats), and right-click for length,
+  variation, rest, duplicate and delete. **Play** loops it: while your DAW plays, it follows the song from bar 1;
+  with the DAW stopped, it runs from the first step at the DAW's tempo. Steps point at pads, so the progression
+  follows the palette: change the key and it transposes. The clip on the right is the sequence as **quantised
+  block chords**: drag it into the DAW or click it to save a `.mid` file. The sequence is saved with your
+  project, not in presets.
 - **Resizable window:** drag the bottom-right corner (60% to 200%). The size is saved with your project.
 - **Host-safe:** no memory allocation on the audio thread, and no stuck notes. That holds when keys are remapped
   mid-chord, when the same key arrives from the host and the UI at once, and when the plugin is bypassed while
@@ -114,15 +122,15 @@ Run these before a release. All of them pass on the current code.
 
 | Check | How |
 |---|---|
-| Unit tests (78) | `./build/tests/tests/chordcore_tests` |
+| Unit tests (90) | `./build/tests/tests/chordcore_tests` |
 | Render + round trips | `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render` |
 | Real-time safety, CPU, robustness | `build/plugin/tools/jazzster_stress_artefacts/Release/jazzster_stress` (add `--quick` for a short run) |
 | pluginval, strictness 10 | `pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/Jazzster.vst3` (and the `.component`) |
 | Apple's AU validation | `auval -v aumu Jzcp Jzst` |
 
 `jazzster_stress` plays dense random MIDI at 44.1 to 192 kHz with block sizes from 1 to 2048 samples, some of them
-changing every block. While it plays, a second thread edits the palette, presets, key map, voicing library and
-recording, as the UI would. It fails on any heap allocation on the audio thread, any note left sounding, or bad
+changing every block, with a host transport that starts, stops, jumps and changes tempo. While it plays, a second
+thread edits the palette, presets, key map, voicing library, recording and chord sequence, as the UI would. It fails on any heap allocation on the audio thread, any note left sounding, or bad
 audio. It also measures CPU and checks bypass, 300 corrupt saved states and odd block layouts.
 For data races, build it with `-fsanitize=thread` in a separate build folder and run it with
 `JAZZSTER_STRESS_CHILD=1` (the allocation counter can't run under ThreadSanitizer).
@@ -139,14 +147,15 @@ needs a commercial JUCE licence; open-source under the AGPL does not.
 
 ## Layout
 
-- `chordcore/`: pure C++ music theory, voicing library, palette, key-change suggestions, real-time chord engine and
-  take recorder (no JUCE).
+- `chordcore/`: pure C++ music theory, voicing library, palette, key-change suggestions, real-time chord engine,
+  take recorder and chord sequence (no JUCE).
 - `plugin/`: the JUCE plugin: processor, synthesised piano, editor, presets, library files, recording import and
   MIDI export.
 - `tests/`: Catch2 tests for chordcore.
 - `tools/render.cpp`: headless smoke test. It plays a ii-V-I-vi through the real processor, checks the audio and
   MIDI out, the state, preset and voicing-library round trips, the recording import, and a take recorded against
-  a simulated host transport. It writes `render.wav`, `render.mid`, `take.mid`, `editor.png` and `editor-large.png`
+  a simulated host transport. It also plays a chord sequence and checks each chord lands on its sample. It writes
+  `render.wav`, `render.mid`, `take.mid`, `sequence.mid`, `editor.png` and `editor-large.png`
   (the window at 150%). Run it with
   `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render`.
 - `tools/voicings.cpp`: the voicing-library tool described above.

@@ -92,6 +92,25 @@ public:
     const chordcore::Take& collectTake();
     void clearTake();
 
+    // --- Chord sequence. Message thread only.
+    const chordcore::Sequence& sequence() const { return sequenceModel; }
+    /** Replaces the sequence; the audio thread picks it up at its next block. */
+    void setSequence(const chordcore::Sequence& newSequence);
+    /** The Play switch: loops the sequence (following the host's song position while it plays). */
+    void setSequencePlaying(bool on) { sequencePlayOn.store(on); }
+    bool isSequencePlaying() const { return sequencePlayOn.load(); }
+    /** The step sounding now, or -1. */
+    int sequenceStepPlaying() const { return sequenceStep.load(); }
+    /** Where playback is, in beats from the sequence's start, or -1 when it isn't running. */
+    double sequencePositionBeats() const { return sequenceBeat.load(); }
+    /** Plays one chord on the sequence's voice until stopAudition() (ignored while the sequence plays). */
+    void auditionChord(int slot, int variation) { auditionRequest.store(slot * chordcore::kVariationsPerChord + variation); }
+    void stopAudition() { auditionRequest.store(kStopAudition); }
+    /** The sequence as quantised MIDI, at the host's tempo and time signature. */
+    chordcore::Take sequenceAsTake() const;
+    /** Increases whenever the sequence changes (also from loading a project), so the UI knows to refresh. */
+    int sequenceVersion() const { return seqVersion.load(); }
+
     /** Editor size relative to its design size; saved with the project. */
     float editorScale() const { return uiScale; }
     void setEditorScale(float scale) { uiScale = juce::jlimit(0.5f, 2.5f, scale); }
@@ -131,6 +150,20 @@ private:
 
     chordcore::TakeRecorder recorder;
     chordcore::Take take;
+
+    chordcore::Sequence sequenceModel;                         // message thread
+    chordcore::TripleBuffer<chordcore::Sequence> sequences;    // message thread -> audio thread
+    chordcore::SequencePlayer sequencePlayer;                  // audio thread
+    std::array<chordcore::SequenceCue, chordcore::SequencePlayer::kMaxCuesPerBlock> sequenceCues{};
+    std::atomic<bool> sequencePlayOn{false};
+    std::atomic<int> sequenceStep{-1};
+    std::atomic<double> sequenceBeat{-1.0};
+    std::atomic<int> seqVersion{0};
+    static constexpr int kNoAudition = -2, kStopAudition = -1;
+    std::atomic<int> auditionRequest{kNoAudition};  // slot * 4 + variation, or one of the above
+    // The host's tempo and time signature at the last block, for exporting the sequence.
+    std::atomic<double> lastBpm{120.0};
+    std::atomic<int> lastTimeSigNumerator{4}, lastTimeSigDenominator{4};
     float uiScale = 1.0f;
 
     PianoSynthesiser synth;

@@ -15,6 +15,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -419,6 +420,103 @@ int main(int argc, char** argv) {
         check(proc.engine().palette().layout() == layout, "the audio thread adopts the edited palette");
     }
 
+    // ---- M6: chord sequence
+    chordcore::Sequence sequence;
+    sequence.append(chordcore::SequenceStep::chord(1, 0, 4));  // ii
+    sequence.append(chordcore::SequenceStep::chord(4, 2, 4));  // V, variation 3
+    sequence.append(chordcore::SequenceStep::chord(5, 1, 8));  // vi, variation 2, two bars
+    sequence.append(chordcore::SequenceStep::rest(4));
+    {
+        auto seqOwner = makeProcessor();  // no host: plays at 120 bpm
+        auto& seq = *seqOwner;
+        seq.setPlayConfigDetails(0, 2, kRate, kBlock);
+        setParam(seq, ParamIDs::humanize, 0.0f);  // exact timing, so chord changes can be checked to the sample
+        seq.prepareToPlay(kRate, kBlock);
+        seq.setSequence(sequence);
+        const auto& palette = seq.engine().palette();
+
+        // Saved with the project.
+        juce::MemoryBlock saved;
+        seq.getStateInformation(saved);
+        auto restoredOwner = makeProcessor();
+        restoredOwner->setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+        check(restoredOwner->sequence() == sequence, "state keeps the chord sequence");
+
+        // Export: quantised block chords, 5 bars at the host tempo.
+        const auto take = seq.sequenceAsTake().finalised();
+        const int expectedNotes = palette.chord(1, 0).numNotes + palette.chord(4, 2).numNotes + palette.chord(5, 1).numNotes;
+        check(juce::approximatelyEqual(take.lengthBeats(), 20.0) && take.numNotes() == expectedNotes,
+              "the sequence exports as " + midiexport::describe(take));
+        juce::String error;
+        const auto seqFile = outDir.getChildFile("sequence.mid");
+        check(midiexport::write(take, seqFile, error), "wrote sequence.mid " + error);
+
+        // Playback: the Play switch loops it from the first step (no host transport here).
+        seq.setSequencePlaying(true);
+        constexpr int kBeat = 24000;  // samples per beat at 120 bpm
+        std::vector<std::pair<juce::int64, int>> ons;  // (sample, pitch)
+        int open = 0;
+        float peak = 0.0f;
+        juce::int64 time = 0;
+        bool positionOk = true;
+        auto runBlocks = [&](juce::int64 until) {
+            for (; time < until; time += kBlock) {
+                juce::AudioBuffer<float> buffer(2, kBlock);
+                juce::MidiBuffer midi;
+                seq.processBlock(buffer, midi);
+                peak = juce::jmax(peak, buffer.getMagnitude(0, kBlock));
+                for (const auto meta : midi) {
+                    const auto m = meta.getMessage();
+                    if (m.isNoteOn()) {
+                        ons.push_back({time + meta.samplePosition, m.getNoteNumber()});
+                        ++open;
+                    } else if (m.isNoteOff()) {
+                        --open;
+                    }
+                }
+                const double pos = seq.sequencePositionBeats();
+                if (seq.isSequencePlaying() && (pos < 0.0 || pos >= 20.0)) positionOk = false;
+            }
+        };
+        runBlocks(22 * kBeat);  // once through, and into the second time round
+        auto onsetsAt = [&](juce::int64 sample) {
+            std::vector<int> pitches;
+            for (const auto& [t, pitch] : ons)
+                if (t == sample) pitches.push_back(pitch);
+            std::sort(pitches.begin(), pitches.end());
+            return pitches;
+        };
+        auto pitches = [&](int slot, int variation) {
+            std::vector<int> p;
+            const auto& chord = palette.chord(slot, variation);
+            for (int i = 0; i < chord.numNotes; ++i) p.push_back(chord.notes[static_cast<std::size_t>(i)].pitch);
+            std::sort(p.begin(), p.end());
+            return p;
+        };
+        check(onsetsAt(0) == pitches(1, 0) && onsetsAt(4 * kBeat) == pitches(4, 2) && onsetsAt(8 * kBeat) == pitches(5, 1),
+              "the sequence plays each chord on its beat, to the sample");
+        check(onsetsAt(20 * kBeat) == pitches(1, 0), "the sequence loops");
+        const auto between = std::count_if(ons.begin(), ons.end(), [&](const auto& on) {
+            return on.first != 0 && on.first != 4 * kBeat && on.first != 8 * kBeat && on.first != 20 * kBeat;
+        });
+        check(between == 0, "the rest is silent and nothing else plays (" + juce::String(between) + " stray notes)");
+        check(peak > 0.05f && peak < 1.0f, "the sequence is heard through the piano");
+        check(positionOk, "the playback position stays inside the sequence");
+
+        seq.setSequencePlaying(false);
+        runBlocks(time + 4 * kBlock);
+        check(open == 0 && seq.sequencePositionBeats() < 0.0, "stopping the sequence ends its chord");
+
+        // A step clicked in the lane plays until the mouse is released.
+        ons.clear();
+        seq.auditionChord(4, 2);
+        runBlocks(time + 2 * kBlock);
+        const bool heard = !ons.empty() && open > 0;
+        seq.stopAudition();
+        runBlocks(time + 2 * kBlock);
+        check(heard && open == 0, "a clicked step is heard, then ends");
+    }
+
     // ---- Files
     {
         juce::WavAudioFormat wav;
@@ -456,12 +554,20 @@ int main(int argc, char** argv) {
                                                       juce::String(image.getHeight()) + ")");
     };
     {
+        // Show the sequence playing in the snapshot.
+        proc.setSequence(sequence);
+        proc.setSequencePlaying(true);
+        for (int b = 0; b < 200; ++b) {
+            juce::AudioBuffer<float> scratch(2, kBlock);
+            juce::MidiBuffer none;
+            proc.processBlock(scratch, none);
+        }
         std::unique_ptr<juce::AudioProcessorEditor> editor(proc.createEditor());
         snapshot(*editor, "editor.png");
 
         // Resizing keeps the aspect ratio, and the size is saved with the project.
-        editor->setSize(1470, 1086);
-        check(std::abs(editor->getWidth() * 724 - editor->getHeight() * 980) < 980, "resizing keeps the aspect ratio");
+        editor->setSize(1470, 1224);
+        check(std::abs(editor->getWidth() * 816 - editor->getHeight() * 980) < 980, "resizing keeps the aspect ratio");
         check(std::abs(proc.editorScale() - 1.5f) < 0.01f, "the editor scale follows the window size");
         snapshot(*editor, "editor-large.png");
 

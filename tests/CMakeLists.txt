@@ -5,7 +5,8 @@ add_executable(chordcore_tests
     EngineM2Tests.cpp
     M3Tests.cpp
     M4Tests.cpp
-    M5Tests.cpp)
+    M5Tests.cpp
+    M6Tests.cpp)
 
 target_link_libraries(chordcore_tests PRIVATE chordcore Catch2::Catch2WithMain)
 

@@ -7,6 +7,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -93,13 +94,22 @@ private:
 };
 
 /**
- * The recorded take, drawn as a small piano roll. Drag it into the DAW to drop it in as a MIDI clip;
- * click it for Save and Clear.
+ * A MIDI clip (the recorded take, or the chord sequence), drawn as a small piano roll. Drag it into the DAW to
+ * drop it in as a MIDI clip; click it for Save and Clear.
  */
 class TakeClip : public juce::Component, public juce::SettableTooltipClient {
 public:
-    explicit TakeClip(JazzsterProcessor& p);
-    /** Refreshes from the processor's take; cheap when nothing changed. */
+    /** Where a clip's MIDI comes from, and how it is named. */
+    struct Source {
+        juce::String noun;       // "take", "sequence"
+        juce::String emptyText;  // shown when there is nothing to export
+        juce::String emptyTip;
+        std::function<chordcore::Take()> get;  // the clip's MIDI, not yet finalised
+        std::function<void()> clear;
+    };
+
+    explicit TakeClip(Source source);
+    /** Refreshes from `take`; cheap when nothing changed. */
     void update(const chordcore::Take& take, bool recording);
     void paint(juce::Graphics&) override;
     void mouseDown(const juce::MouseEvent&) override;
@@ -113,8 +123,9 @@ private:
     };
     void showMenu();
     void saveAs();
+    juce::String fileName() const;
 
-    JazzsterProcessor& jazz;
+    Source source;
     chordcore::Take shown;  // finalised
     std::vector<Note> notes;
     std::size_t seenEvents = static_cast<std::size_t>(-1);
@@ -122,6 +133,58 @@ private:
     bool recording = false;
     bool dragStarted = false;
     std::unique_ptr<juce::FileChooser> fileChooser;
+};
+
+/**
+ * The chord sequence: steps drawn to scale on a beat grid. Drop a pad here to add its chord; click a step to
+ * hear it, drag it to move it, drag its right edge to change its length, right-click for more.
+ */
+class SequenceLane : public juce::Component, public juce::DragAndDropTarget, public juce::SettableTooltipClient {
+public:
+    SequenceLane(JazzsterProcessor& p, const chordcore::Palette& palette);
+
+    /** Refreshes from the processor (sequence, playback position) and the palette; repaints only on change. */
+    void update(int paletteVersion);
+    int selectedStep() const { return selected; }
+
+    void paint(juce::Graphics&) override;
+    void mouseMove(const juce::MouseEvent&) override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
+
+    bool isInterestedInDragSource(const SourceDetails&) override;
+    void itemDragEnter(const SourceDetails&) override;
+    void itemDragMove(const SourceDetails&) override;
+    void itemDragExit(const SourceDetails&) override;
+    void itemDropped(const SourceDetails&) override;
+
+private:
+    enum class Drag { None, Move, Resize };
+
+    juce::Rectangle<float> laneArea() const;
+    double beatsShown() const;
+    float xForBeat(double beat) const;
+    juce::Rectangle<float> stepBounds(int index) const;
+    int stepAtX(float x) const;
+    /** The gap between steps nearest to `x` (0..size), for inserting and moving. */
+    int insertionIndexAtX(float x) const;
+    bool onResizeEdge(int index, juce::Point<float> p) const;
+    void edit(const std::function<void(chordcore::Sequence&)>& change);
+    void showMenu(int index);
+    juce::String stepName(const chordcore::SequenceStep& step) const;
+
+    JazzsterProcessor& jazz;
+    const chordcore::Palette& palette;
+    chordcore::Sequence shown;
+    int shownVersion = -1, shownPaletteVersion = -1, shownStep = -2;
+    double shownBeat = -2.0;
+    int selected = -1;
+    int dropIndex = -1;  // insertion marker while a pad or step is dragged over
+    Drag drag = Drag::None;
+    int dragIndex = -1;
+    bool auditioning = false;
 };
 
 /** Holds the whole UI at its design size; the editor scales it to the window. */
@@ -168,6 +231,7 @@ private:
     void layoutCanvas();
     void paintCanvas(juce::Graphics&);
     void updateRecording();
+    void updateSequence();
     void stepVariation(int delta);
     void showSettingsMenu();
     void rebuildPresetList();
@@ -221,7 +285,13 @@ private:
     juce::Label hintLabel;
 
     juce::TextButton recordButton;
-    TakeClip takeClip{jazz};
+    TakeClip takeClip;
+
+    juce::TextButton playButton, captureButton{"Capture"};
+    SequenceLane sequenceLane{jazz, uiPalette};
+    TakeClip sequenceClip;
+    int capturedSerial = 0;
+    int shownClipVersion = -1;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
     juce::TooltipWindow tooltipWindow{this, 700};

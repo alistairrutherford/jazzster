@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace chordcore {
 
@@ -134,7 +135,13 @@ bool ChordEngine::isSlotHeld(int slot) const {
 
 // ---------------------------------------------------------------------------------------------- Processing
 
-void ChordEngine::process(const MidiEvent* input, int numInput, int numSamples, EventList& out) {
+ChordEngine::PlayedChord ChordEngine::lastPlayedChord() const {
+    const std::uint32_t packed = lastPlayed_.load(std::memory_order_relaxed);
+    return {static_cast<int>(packed >> 16), static_cast<int>((packed >> 8) & 0xFF) - 1, static_cast<int>(packed & 0xFF)};
+}
+
+void ChordEngine::process(const MidiEvent* input, int numInput, const SequenceCue* cues, int numCues, int numSamples,
+                          EventList& out) {
     numSamples = std::max(0, numSamples);
 
     // Adopt a palette edited in the UI. Held chords keep their own pitches, so they still release cleanly.
@@ -146,10 +153,18 @@ void ChordEngine::process(const MidiEvent* input, int numInput, int numSamples, 
         revoiceSlot(slot, 0, out);
     }
 
-    for (int i = 0; i < numInput; ++i) {
-        const int pos = std::clamp(input[i].samplePos, 0, std::max(0, numSamples - 1));
+    // Input and sequence cues, merged in time order (a cue goes first when both fall on the same sample).
+    const int lastSample = std::max(0, numSamples - 1);
+    int i = 0, c = 0;
+    while (i < numInput || c < numCues) {
+        const int inputPos = i < numInput ? std::clamp(input[i].samplePos, 0, lastSample) : std::numeric_limits<int>::max();
+        const int cuePos = c < numCues ? std::clamp(cues[c].samplePos, 0, lastSample) : std::numeric_limits<int>::max();
+        const int pos = std::min(inputPos, cuePos);
         flushPendingBefore(blockStart_ + pos + 1, out);
-        handle(input[i], pos, out);
+        if (cuePos <= inputPos)
+            playCue(cues[c++], pos, out);
+        else
+            handle(input[i++], pos, out);
     }
     flushPendingBefore(blockStart_ + numSamples, out);
     blockStart_ += numSamples;
@@ -167,7 +182,7 @@ void ChordEngine::handle(const MidiEvent& e, int pos, EventList& out) {
             return;
         }
         if (const int slot = slotForNote(note); slot >= 0) {
-            if (!palette().isEmpty(slot)) startChord(note, slot, e.channel(), e.data2, pos, out);
+            if (!palette().isEmpty(slot)) startChord(note, slot, -1, e.channel(), e.data2, pos, out);
             return;  // an empty pad is silent
         }
         if (const int v = variationForNote(note); v >= 0) {
@@ -230,11 +245,27 @@ double ChordEngine::rollPosition(int noteIndex, int numNotes, bool downwards) co
     return 1.0 - std::pow(1.0 - p, 1.0 - 2.0 * curve);
 }
 
-void ChordEngine::startChord(int triggerNote, int slot, int channel, int inputVelocity, int pos, EventList& out) {
+void ChordEngine::playCue(const SequenceCue& cue, int pos, EventList& out) {
+    releaseChord(kSequenceVoice, pos, out);
+    if (cue.slot >= 0 && cue.slot < kNumSlots && !palette().isEmpty(cue.slot))
+        startChord(kSequenceVoice, cue.slot, std::clamp(cue.variation, 0, kVariationsPerChord - 1), kSequenceChannel,
+                   100, pos, out);
+}
+
+void ChordEngine::startChord(int triggerNote, int slot, int variationIndex, int channel, int inputVelocity, int pos,
+                             EventList& out) {
     if (held_[idx(triggerNote)].active) releaseChord(triggerNote, pos, out);
 
-    if (params_.modWheelSelectsVariation && wheelTouched_) setVariation(slot, wheelVariation_);
-    const ResolvedChord& chord = palette().chord(slot, variation(slot));
+    if (variationIndex < 0) {
+        if (params_.modWheelSelectsVariation && wheelTouched_) setVariation(slot, wheelVariation_);
+        variationIndex = variation(slot);
+        // Report chords played by hand (for capturing them into the sequence).
+        const std::uint32_t serial = (lastPlayed_.load(std::memory_order_relaxed) >> 16) + 1;
+        lastPlayed_.store((serial & 0xFFFF) << 16 | static_cast<std::uint32_t>(slot + 1) << 8 |
+                              static_cast<std::uint32_t>(variationIndex),
+                          std::memory_order_relaxed);
+    }
+    const ResolvedChord& chord = palette().chord(slot, variationIndex);
 
     HeldChord& h = held_[idx(triggerNote)];
     h = HeldChord{};
@@ -274,7 +305,8 @@ void ChordEngine::startChord(int triggerNote, int slot, int channel, int inputVe
         }
     }
 
-    currentSlot_.store(slot, std::memory_order_relaxed);
+    // The UI's "current chord" follows what is played by hand; sequence chords only light their pad.
+    if (triggerNote != kSequenceVoice) currentSlot_.store(slot, std::memory_order_relaxed);
     updateHeldMask();
 }
 
@@ -282,7 +314,7 @@ void ChordEngine::revoice(int triggerNote, int pos, EventList& out) {
     const HeldChord previous = held_[idx(triggerNote)];
     if (!previous.active) return;
     releaseChord(triggerNote, pos, out);
-    startChord(triggerNote, previous.slot, previous.channel, previous.inputVelocity, pos, out);
+    startChord(triggerNote, previous.slot, -1, previous.channel, previous.inputVelocity, pos, out);
 }
 
 void ChordEngine::revoiceSlot(int slot, int pos, EventList& out) {
@@ -308,7 +340,7 @@ void ChordEngine::endKey(int channel, int note, int pos, EventList& out) {
 }
 
 void ChordEngine::releaseAll(int pos, EventList& out) {
-    for (int note = 0; note < 128; ++note) releaseChord(note, pos, out);
+    for (int voice = 0; voice < static_cast<int>(held_.size()); ++voice) releaseChord(voice, pos, out);
 }
 
 void ChordEngine::flushPendingBefore(std::int64_t time, EventList& out) {

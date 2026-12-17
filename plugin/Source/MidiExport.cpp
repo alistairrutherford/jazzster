@@ -74,14 +74,14 @@ bool write(const chordcore::Take& take, const juce::File& file, juce::String& er
     return true;
 }
 
-juce::File writeForDrag(const chordcore::Take& take, juce::String& error) {
+juce::File writeForDrag(const chordcore::Take& take, juce::String& error, const juce::String& name) {
     const auto folder = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("Jazzster takes");
     if (!folder.createDirectory()) {
         error = "Couldn't create " + folder.getFullPathName();
         return {};
     }
     const auto file = folder.getNonexistentChildFile(
-        "Jazzster take " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H.%M.%S"), ".mid", true);
+        name + " " + juce::Time::getCurrentTime().formatted("%Y-%m-%d %H.%M.%S"), ".mid", true);
     return write(take, file, error) ? file : juce::File();
 }
 

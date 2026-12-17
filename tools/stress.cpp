@@ -150,7 +150,7 @@ void uiChaos(JazzsterProcessor& proc, std::atomic<bool>& stop, unsigned seed) {
     if (const char* only = std::getenv("JAZZSTER_STRESS_UI_OPS"))
         for (const auto& t : juce::StringArray::fromTokens(only, ",", "")) ops.push_back(t.getIntValue());
     else
-        for (int i = 0; i <= 11; ++i) ops.push_back(i);
+        for (int i = 0; i <= 14; ++i) ops.push_back(i);
     if (ops.empty() || (ops.size() == 1 && ops[0] < 0)) return;
 
     while (!stop.load()) {
@@ -202,10 +202,45 @@ void uiChaos(JazzsterProcessor& proc, std::atomic<bool>& stop, unsigned seed) {
                 proc.inputKeyboard.noteOff(1, note, 0.0f);
                 break;
             }
+            case 12: {
+                // A new chord sequence: up to 64 steps of chords and rests, 1 to 16 beats each.
+                chordcore::Sequence sequence;
+                for (int i = rnd(0, chordcore::kMaxSequenceSteps); i > 0; --i)
+                    sequence.append({rnd(-1, chordcore::kNumSlots - 1), rnd(0, 3), rnd(1, chordcore::kMaxStepBeats)});
+                proc.setSequence(sequence);
+                break;
+            }
+            case 13: proc.setSequencePlaying(!proc.isSequencePlaying()); break;
+            case 14: {
+                // A click on a step in the lane: hear it, then let go.
+                proc.auditionChord(rnd(0, chordcore::kNumSlots - 1), rnd(0, 3));
+                std::this_thread::sleep_for(std::chrono::microseconds(rnd(100, 3000)));
+                proc.stopAudition();
+                break;
+            }
         }
         std::this_thread::sleep_for(std::chrono::microseconds(rnd(200, 2000)));
     }
+    // The UI goes quiet for the tail: nothing may keep sounding after this.
+    proc.setSequencePlaying(false);
+    proc.stopAudition();
 }
+
+/** A host transport that the audio thread starts, stops and moves around now and then. */
+struct StressHost : juce::AudioPlayHead {
+    double rate = 48000.0, bpm = 120.0, ppq = 0.0;
+    bool playing = false;
+
+    juce::Optional<PositionInfo> getPosition() const override {
+        PositionInfo info;
+        info.setBpm(bpm);
+        info.setIsPlaying(playing);
+        info.setPpqPosition(ppq);
+        info.setTimeSignature(juce::AudioPlayHead::TimeSignature{4, 4});
+        info.setPpqPositionOfLastBarStart(std::floor(ppq / 4.0) * 4.0);
+        return info;
+    }
+};
 
 ScenarioResult runScenario(const AllocHook& hook, double rate, int blockSize, double seconds, unsigned seed) {
     ScenarioResult result;
@@ -220,6 +255,9 @@ ScenarioResult runScenario(const AllocHook& hook, double rate, int blockSize, do
     setParam(proc, ParamIDs::humanize, 1.0f);
     setParam(proc, ParamIDs::cascade, 600.0f);
     proc.startRecording();
+    StressHost host;
+    host.rate = rate;
+    proc.setPlayHead(&host);
 
     const auto performance = randomPerformance(rng, rate, seconds, 25.0);
     const juce::int64 total = static_cast<juce::int64>((seconds + tailSeconds) * rate);
@@ -246,10 +284,16 @@ ScenarioResult runScenario(const AllocHook& hook, double rate, int blockSize, do
             }
             if (pos >= static_cast<juce::int64>(seconds * rate)) stopUi.store(true);  // quiet for the tail
 
+            // The transport: now and then it starts, stops, jumps (loop braces, locating) or changes tempo.
+            if (std::uniform_int_distribution<int>(0, 400)(rng) == 0) host.playing = !host.playing;
+            if (std::uniform_int_distribution<int>(0, 300)(rng) == 0) host.ppq = std::uniform_real_distribution<double>(-2.0, 200.0)(rng);
+            if (std::uniform_int_distribution<int>(0, 500)(rng) == 0) host.bpm = std::uniform_real_distribution<double>(40.0, 300.0)(rng);
+
             buffer.setSize(2, n, false, false, true);
             if (hook.loaded()) hook.begin();
             proc.processBlock(buffer, midi);
             if (hook.loaded()) hook.end();
+            if (host.playing) host.ppq += n * host.bpm / 60.0 / rate;
             ++result.blocks;
 
             for (const auto meta : midi) {
@@ -271,6 +315,7 @@ ScenarioResult runScenario(const AllocHook& hook, double rate, int blockSize, do
     audio.join();
     stopUi.store(true);
     ui.join();
+    proc.setPlayHead(nullptr);
 
     for (const auto& channel : sounding)
         for (int c : channel) result.unbalancedNotes += c != 0;

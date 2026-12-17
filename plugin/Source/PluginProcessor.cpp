@@ -62,6 +62,20 @@ chordcore::HostTiming JazzsterProcessor::hostTiming() {
     return timing;
 }
 
+void JazzsterProcessor::setSequence(const chordcore::Sequence& newSequence) {
+    if (newSequence == sequenceModel) return;
+    sequenceModel = newSequence;
+    sequences.back() = sequenceModel;
+    sequences.publish();
+    ++seqVersion;
+}
+
+chordcore::Take JazzsterProcessor::sequenceAsTake() const {
+    const chordcore::Palette palette(layout, *library, currentKeyIndex());
+    return chordcore::renderSequence(sequenceModel, palette, lastBpm.load(), lastTimeSigNumerator.load(),
+                                     lastTimeSigDenominator.load());
+}
+
 void JazzsterProcessor::setParameterValue(const char* id, float value) {
     if (auto* param = apvts.getParameter(id)) param->setValueNotifyingHost(param->convertTo0to1(value));
 }
@@ -185,6 +199,7 @@ void JazzsterProcessor::prepareToPlay(double sampleRate, int) {
     gain.reset(sampleRate, 0.05);
     gain.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(volumeParam->load()));
     outMidi.ensureSize(8192);
+    sequencePlayer.prepare(sampleRate);
     wasBypassed = false;
     inputKeyboard.reset();
     outputKeyboard.reset();
@@ -229,6 +244,9 @@ void JazzsterProcessor::processBlockBypassed(juce::AudioBuffer<float>& buffer, j
         synth.allNotesOff(0, false);
         outputKeyboard.reset();
         reverb.reset();
+        sequencePlayer.reset();  // when the bypass is lifted, the current step starts again
+        sequenceStep.store(-1);
+        sequenceBeat.store(-1.0);
     }
     recorder.endBlock(buffer.getNumSamples());
 }
@@ -239,7 +257,11 @@ void JazzsterProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
     const int numSamples = buffer.getNumSamples();
     buffer.clear();
 
-    recorder.beginBlock(hostTiming(), getSampleRate());
+    const auto timing = hostTiming();
+    recorder.beginBlock(timing, getSampleRate());
+    lastBpm.store(timing.bpm);
+    lastTimeSigNumerator.store(timing.timeSigNumerator);
+    lastTimeSigDenominator.store(timing.timeSigDenominator);
 
     // Mix in notes clicked on the UI, and track what is being played in.
     inputKeyboard.processNextMidiBuffer(midi, 0, numSamples, true);
@@ -260,8 +282,23 @@ void JazzsterProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::Mid
         }
     }
 
+    // The chord sequence: which steps start in this block.
+    sequences.consume();
+    int numCues = sequencePlayer.process(sequences.front(), sequencePlayOn.load(), timing, numSamples, sequenceCues);
+    // A step clicked in the lane plays on the same voice, when the sequence isn't playing.
+    if (const int request = auditionRequest.exchange(kNoAudition); request != kNoAudition && !sequencePlayer.isRunning() &&
+                                                                    numCues < static_cast<int>(sequenceCues.size())) {
+        std::move_backward(sequenceCues.begin(), sequenceCues.begin() + numCues, sequenceCues.begin() + numCues + 1);
+        sequenceCues[0] = request < 0 ? chordcore::SequenceCue{0, -1, 0}
+                                      : chordcore::SequenceCue{0, request / chordcore::kVariationsPerChord,
+                                                               request % chordcore::kVariationsPerChord};
+        ++numCues;
+    }
+    sequenceStep.store(sequencePlayer.currentStep());
+    sequenceBeat.store(sequencePlayer.positionBeats());
+
     engineOutput.clear();
-    chordEngine.process(engineInput.data(), numInput, numSamples, engineOutput);
+    chordEngine.process(engineInput.data(), numInput, sequenceCues.data(), numCues, numSamples, engineOutput);
 
     for (const auto& e : engineOutput) {
         const juce::uint8 bytes[3] = {e.status, e.data1, e.data2};
@@ -313,6 +350,14 @@ void JazzsterProcessor::getStateInformation(juce::MemoryBlock& destData) {
     state.setProperty("presetName", currentPresetName, nullptr);
     state.setProperty("presetModified", presetModified, nullptr);
     if (customLibraryJson.isNotEmpty()) state.setProperty("voicingLibrary", customLibraryJson, nullptr);
+
+    // The chord sequence: "slot:variation:beats" per step (slot -1 = rest).
+    juce::StringArray steps;
+    for (int i = 0; i < sequenceModel.size(); ++i) {
+        const auto& s = sequenceModel.step(i);
+        steps.add(juce::String(s.slot) + ":" + juce::String(s.variation) + ":" + juce::String(s.beats));
+    }
+    if (!steps.isEmpty()) state.setProperty("sequence", steps.joinIntoString(","), nullptr);
     if (auto xml = state.createXml()) copyXmlToBinary(*xml, destData);
 }
 
@@ -352,7 +397,16 @@ void JazzsterProcessor::setStateInformation(const void* data, int sizeInBytes) {
     currentPresetName = state.getProperty("presetName", "Standard").toString();
     setEditorScale(static_cast<float>(state.getProperty("uiScale", 1.0f)));
     presetModified = static_cast<bool>(state.getProperty("presetModified", false));
-    for (const char* prop : {"palette", "voicingLibrary", "presetName", "presetModified", "uiScale"}) state.removeProperty(prop, nullptr);
+    chordcore::Sequence loaded;
+    for (const auto& token : juce::StringArray::fromTokens(state.getProperty("sequence").toString(), ",", "")) {
+        const auto parts = juce::StringArray::fromTokens(token, ":", "");
+        if (parts.size() == 3)
+            loaded.append({parts[0].getIntValue(), parts[1].getIntValue(), parts[2].getIntValue()});  // sanitised
+    }
+    setSequence(loaded);
+
+    for (const char* prop : {"palette", "voicingLibrary", "presetName", "presetModified", "uiScale", "sequence"})
+        state.removeProperty(prop, nullptr);
 
     apvts.replaceState(state);
     publishPalette();

@@ -125,12 +125,30 @@ Preset = Palette + UI state  (serialised via juce::ValueTree to plugin state + .
 ### Phase 7: Record and MIDI export
 - "Record MIDI" captures the generated output with the host tempo and PPQ position (or free time in standalone).
 - Write a Standard MIDI File (`juce::MidiFile`). Drag it from the UI into the DAW with `performExternalDragDropOfFiles`, or save it with a file dialog.
-- Optional: a chord-sequence lane in the plugin to build a progression from slots and export it quantised.
+- Optional: a chord-sequence lane in the plugin to build a progression from slots and export it quantised (done in M6, Phase 9).
 
 ### Phase 8: Hardening and release
 - Test in Logic (AU), Ableton (VST3/AU), FL Studio, Cubase and Reaper: MIDI out, state recall, drag export, offline bounce.
 - pluginval at strictness 10. Check for CPU and allocations in the audio thread.
 - macOS code-signing and notarisation, Windows installer (Inno Setup), and licence or activation if it is sold. (Parked: installers come back before a public release.)
+
+### Phase 9: Chord-sequence lane (M6)
+A row under the key-change cards where you build a progression from palette chords, hear it, and drag it into the
+DAW as a quantised MIDI clip.
+- **Model** (`chordcore/Sequence.h`): up to 64 steps. Each step is a palette slot and variation (or a rest) with a
+  length in beats. Steps point at slots, not pitches, so a sequence follows the palette: change the key and the
+  whole progression transposes. A step whose slot is later cleared plays as a rest. A plain value type, handed to
+  the audio thread through a TripleBuffer like the palette.
+- **Building it:** drag a pad onto the lane to insert its chord there, or turn on Capture and play pads or trigger
+  keys to append each chord as you play it. Click a step to hear it. Drag a step to move it, drag its right edge to
+  change its length (whole beats), and right-click for length, variation, rest, duplicate and delete.
+- **Playback:** a Play toggle loops the sequence. While the host transport runs, it follows the song position from
+  bar 1; while the host is stopped (or standalone), it runs from the start at the host tempo. Chords go through
+  the chord engine on a dedicated voice, so cascade, humanize, the piano, MIDI out and recording all apply.
+- **Export:** quantised block chords on the grid (each voicing's own note velocities, scaled by the slot's
+  velocity), at the host tempo and time signature, rounded up to whole bars. Drag it into the DAW or save it as a
+  .mid file, the same way as a recorded take.
+- **Saved** with the project, not in presets: a preset is a palette, a sequence belongs to a song.
 
 ---
 
@@ -141,8 +159,9 @@ Preset = Palette + UI state  (serialised via juce::ValueTree to plugin state + .
 | M1 | Phases 0–1 + a minimal engine with generated voicings, block chords, internal piano | Playable in a DAW: one key, one chord. **Done** |
 | M2 | Phase 3 complete (cascade, velocity, variations) + basic grid UI | Feels like an instrument. **Done** |
 | M3 | Phases 2 (recorded library), 4, 5 | Feature parity on the core. **Done**, except the recording session itself: the import pipeline is built, the shipped voicings are still generated |
-| M4 | Phases 6–7 polish | Full UI, record/export. **Done**: record button, drag-to-DAW take, resizable window. Not done: the optional chord-sequence lane |
+| M4 | Phases 6–7 polish | Full UI, record/export. **Done**: record button, drag-to-DAW take, resizable window. The optional chord-sequence lane followed in M6 |
 | M5 | Phase 8 | Releasable build. **Done** on macOS: pluginval 10, allocation/race/stress checks, tested loading in Live 12 (AU + VST3), CI ran green once on macOS and Windows (pluginval 10 on both). **Parked:** CI, installers, signing and notarisation. **Needs you:** hands-on tests in Logic/Cubase/Reaper/FL, and the JUCE licence choice |
+| M6 | Phase 9 | Chord-sequence lane: build a progression from the palette, play it in sync with the host, export it quantised. **Done**: tested here (unit, render, stress, pluginval, auval); not yet tried by hand in a DAW |
 
 ## 6. Open questions
 1. Will you record the voicings yourself, or should v1 use generated and humanised voicings only?

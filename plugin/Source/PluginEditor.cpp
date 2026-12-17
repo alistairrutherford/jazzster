@@ -12,7 +12,7 @@ using chordcore::ChordEngine;
 using chordcore::SlotGroup;
 
 constexpr int kWidth = 980;
-constexpr int kHeight = 724;
+constexpr int kHeight = 816;
 constexpr int kMargin = 20;
 
 // Vertical layout.
@@ -21,10 +21,13 @@ constexpr int kBottomPanelH = 150;
 constexpr int kModulationCaptionY = 486;
 constexpr int kModulationCardsY = 504;
 constexpr int kModulationCardsH = 52;
-constexpr int kVoicingCaptionY = 566;
-constexpr int kVoicingY = 582;
-constexpr int kTriggerCaptionY = 636;
-constexpr int kTriggerY = 652;
+constexpr int kSequenceCaptionY = 566;
+constexpr int kSequenceY = 584;
+constexpr int kSequenceH = 64;
+constexpr int kVoicingCaptionY = 658;
+constexpr int kVoicingY = 674;
+constexpr int kTriggerCaptionY = 728;
+constexpr int kTriggerY = 744;
 constexpr int kRecordX = 730;  // record button and take, right of the key-change cards
 
 // Pad edit-menu item IDs.
@@ -406,7 +409,9 @@ void ModulationCard::mouseUp(const juce::MouseEvent& e) {
 
 // ---------------------------------------------------------------------------------------------- TakeClip
 
-TakeClip::TakeClip(JazzsterProcessor& p) : jazz(p) {}
+TakeClip::TakeClip(Source s) : source(std::move(s)) {}
+
+juce::String TakeClip::fileName() const { return "Jazzster " + source.noun; }
 
 void TakeClip::update(const chordcore::Take& take, bool isRecording) {
     if (take.events.size() == seenEvents && juce::exactlyEqual(take.endBeat, seenEnd) && isRecording == recording) return;
@@ -432,7 +437,7 @@ void TakeClip::update(const chordcore::Take& take, bool isRecording) {
     setMouseCursor(hasNotes && !recording ? juce::MouseCursor::DraggingHandCursor : juce::MouseCursor::NormalCursor);
     setTooltip(recording  ? juce::String("Recording. Press Stop when you're done.")
                : hasNotes ? juce::String("Drag into your DAW to add it as a MIDI clip. Click for more.")
-                          : juce::String("Press Record and play: the take appears here."));
+                          : source.emptyTip);
     repaint();
 }
 
@@ -450,7 +455,7 @@ void TakeClip::paint(juce::Graphics& g) {
         g.fillPath(dashed);
         g.setColour(Colours::muted);
         g.setFont(font(11.0f));
-        g.drawText("No take yet", r, juce::Justification::centred);
+        g.drawText(source.emptyText, r, juce::Justification::centred);
         return;
     }
 
@@ -509,9 +514,10 @@ void TakeClip::mouseDrag(const juce::MouseEvent& e) {
     if (dragStarted || recording || notes.empty() || e.getDistanceFromDragStart() < 6) return;
     dragStarted = true;
     juce::String error;
-    const auto file = midiexport::writeForDrag(jazz.collectTake(), error);
+    const auto file = midiexport::writeForDrag(source.get(), error, fileName());
     if (file == juce::File()) {
-        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Couldn't export the take", error);
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Couldn't export the " + source.noun,
+                                               error);
         return;
     }
     juce::DragAndDropContainer::performExternalDragDropOfFiles({file.getFullPathName()}, false, this);
@@ -525,26 +531,27 @@ void TakeClip::mouseUp(const juce::MouseEvent& e) {
 void TakeClip::showMenu() {
     const bool hasNotes = !notes.empty();
     juce::PopupMenu menu;
+    const auto noun = source.noun.substring(0, 1).toUpperCase() + source.noun.substring(1);
     menu.addSectionHeader(recording ? juce::String("Recording")
-                          : hasNotes ? "Take: " + midiexport::describe(shown)
-                                     : juce::String("No take yet"));
+                          : hasNotes ? noun + ": " + midiexport::describe(shown)
+                                     : source.emptyText);
     menu.addItem(1, "Save as MIDI file...", hasNotes && !recording);
-    menu.addItem(2, "Clear take", hasNotes || recording);
+    menu.addItem(2, "Clear " + source.noun, hasNotes || recording);
     menu.addSeparator();
-    menu.addItem(3, "Tip: drag the take into your DAW's arrangement", false);
+    menu.addItem(3, "Tip: drag the " + source.noun + " into your DAW's arrangement", false);
 
     juce::Component::SafePointer<TakeClip> safe(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [safe](int result) {
         if (safe == nullptr) return;
         if (result == 1) safe->saveAs();
-        if (result == 2) safe->jazz.clearTake();
+        if (result == 2 && safe->source.clear) safe->source.clear();
     });
 }
 
 void TakeClip::saveAs() {
     fileChooser = std::make_unique<juce::FileChooser>(
-        "Save the take as a MIDI file",
-        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Jazzster take.mid"), "*.mid");
+        "Save the " + source.noun + " as a MIDI file",
+        juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile(fileName() + ".mid"), "*.mid");
     juce::Component::SafePointer<TakeClip> safe(this);
     fileChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                                  juce::FileBrowserComponent::warnAboutOverwriting,
@@ -553,10 +560,356 @@ void TakeClip::saveAs() {
                                  if (safe == nullptr || file == juce::File()) return;
                                  if (!file.hasFileExtension(".mid;.midi")) file = file.withFileExtension(".mid");
                                  juce::String error;
-                                 if (!midiexport::write(safe->jazz.collectTake(), file, error))
+                                 if (!midiexport::write(safe->source.get(), file, error))
                                      juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
-                                                                            "Couldn't save the take", error);
+                                                                            "Couldn't save the " + safe->source.noun, error);
                              });
+}
+
+// ---------------------------------------------------------------------------------------------- SequenceLane
+
+namespace {
+constexpr float kResizeGrip = 6.0f;          // px either side of a step's right edge
+constexpr double kMinBeatsShown = 16.0;      // the lane always shows at least 4 bars
+constexpr int kDefaultStepBeats = 4;         // a dropped or captured chord lasts a bar
+
+// Lane menu item IDs.
+constexpr int kLaneLength = 1;               // + beats
+constexpr int kLaneVariation = 100;          // + variation
+constexpr int kLaneRest = 200, kLaneDuplicate = 201, kLaneDelete = 202, kLaneAddRest = 203, kLaneClear = 204;
+}  // namespace
+
+SequenceLane::SequenceLane(JazzsterProcessor& p, const chordcore::Palette& pal) : jazz(p), palette(pal) {
+    setTooltip("Drop pads here to build a progression. Click a step to hear it, drag it to move it, drag its right "
+               "edge to change its length, right-click for more.");
+}
+
+void SequenceLane::update(int paletteVersion) {
+    const int version = jazz.sequenceVersion();
+    const int step = jazz.sequenceStepPlaying();
+    const double beat = jazz.sequencePositionBeats();
+    if (version == shownVersion && paletteVersion == shownPaletteVersion && step == shownStep &&
+        juce::exactlyEqual(beat, shownBeat))
+        return;
+    if (version != shownVersion) {
+        shown = jazz.sequence();
+        if (selected >= shown.size()) selected = shown.size() - 1;
+    }
+    shownVersion = version;
+    shownPaletteVersion = paletteVersion;
+    shownStep = step;
+    shownBeat = beat;
+    repaint();
+}
+
+juce::Rectangle<float> SequenceLane::laneArea() const { return getLocalBounds().toFloat().reduced(1.0f); }
+
+double SequenceLane::beatsShown() const {
+    // Whole bars, with room after the last step to drop another chord.
+    const double needed = shown.totalBeats() + (shown.full() ? 0 : kDefaultStepBeats);
+    return std::max(kMinBeatsShown, std::ceil(needed / 4.0) * 4.0);
+}
+
+float SequenceLane::xForBeat(double beat) const {
+    const auto area = laneArea();
+    return area.getX() + static_cast<float>(beat / beatsShown()) * area.getWidth();
+}
+
+juce::Rectangle<float> SequenceLane::stepBounds(int index) const {
+    const auto area = laneArea();
+    const float x0 = xForBeat(shown.startBeat(index));
+    const float x1 = xForBeat(shown.startBeat(index) + shown.step(index).beats);
+    return {x0 + 1.0f, area.getY() + 3.0f, std::max(2.0f, x1 - x0 - 2.0f), area.getHeight() - 6.0f};
+}
+
+int SequenceLane::stepAtX(float x) const {
+    for (int i = 0; i < shown.size(); ++i) {
+        const auto b = stepBounds(i);
+        if (x >= b.getX() - 1.0f && x < b.getRight() + 1.0f) return i;
+    }
+    return -1;
+}
+
+int SequenceLane::insertionIndexAtX(float x) const {
+    for (int i = 0; i < shown.size(); ++i)
+        if (x < stepBounds(i).getCentreX()) return i;
+    return shown.size();
+}
+
+bool SequenceLane::onResizeEdge(int index, juce::Point<float> p) const {
+    if (index < 0) return false;
+    const auto b = stepBounds(index);
+    return std::abs(p.x - b.getRight()) <= kResizeGrip && b.getWidth() > 2.0f * kResizeGrip;
+}
+
+void SequenceLane::edit(const std::function<void(chordcore::Sequence&)>& change) {
+    auto sequence = jazz.sequence();
+    change(sequence);
+    jazz.setSequence(sequence);
+    update(shownPaletteVersion);
+}
+
+juce::String SequenceLane::stepName(const chordcore::SequenceStep& step) const {
+    if (step.isRest()) return "Rest";
+    if (palette.isEmpty(step.slot)) return "Empty pad";
+    return utf8(palette.slotDef(step.slot).label.data()) + "  " + juce::String(palette.chordName(step.slot, step.variation));
+}
+
+void SequenceLane::paint(juce::Graphics& g) {
+    const auto area = laneArea();
+    g.setColour(Colours::panel);
+    g.fillRoundedRectangle(area, 8.0f);
+
+    // Beat grid: faint beats, stronger bar lines, bar numbers.
+    const double shownBeats = beatsShown();
+    for (int beat = 1; beat < static_cast<int>(shownBeats); ++beat) {
+        const bool bar = beat % 4 == 0;
+        g.setColour(Colours::muted.withAlpha(bar ? 0.28f : 0.09f));
+        g.drawVerticalLine(juce::roundToInt(xForBeat(beat)), area.getY() + 2.0f, area.getBottom() - 2.0f);
+    }
+
+    if (shown.empty()) {
+        g.setColour(Colours::muted);
+        g.setFont(font(12.0f));
+        g.drawText("Drag pads here to build a progression, or turn on Capture and play chords", area,
+                   juce::Justification::centred);
+    }
+
+    for (int i = 0; i < shown.size(); ++i) {
+        const auto& step = shown.step(i);
+        const auto b = stepBounds(i);
+        const bool playing = i == shownStep;
+        const bool empty = step.isRest() || palette.isEmpty(step.slot);
+
+        if (empty) {
+            juce::Path outline;
+            outline.addRoundedRectangle(b, 6.0f);
+            const float dashes[] = {3.0f, 3.0f};
+            juce::Path dashed;
+            juce::PathStrokeType(1.0f).createDashedStroke(dashed, outline, dashes, 2);
+            g.setColour(Colours::muted.withAlpha(playing ? 0.9f : 0.5f));
+            g.fillPath(dashed);
+        } else {
+            auto fill = groupColour(palette.slotDef(step.slot).group).brighter(0.25f);
+            if (playing) fill = fill.brighter(0.5f);
+            g.setColour(fill);
+            g.fillRoundedRectangle(b, 6.0f);
+        }
+        if (i == selected || playing) {
+            g.setColour(playing ? Colours::accent : Colours::text.withAlpha(0.8f));
+            g.drawRoundedRectangle(b.reduced(0.5f), 6.0f, playing ? 2.0f : 1.2f);
+        }
+
+        // Label: Roman numeral, then the chord name and variation if there's room.
+        auto text = b.reduced(6.0f, 4.0f);
+        if (text.getWidth() < 8.0f) continue;
+        g.setColour(empty ? Colours::muted : Colours::text);
+        if (step.isRest()) {
+            g.setFont(font(11.0f));
+            g.drawText("rest", text, juce::Justification::centred);
+            continue;
+        }
+        if (palette.isEmpty(step.slot)) {
+            g.setFont(font(10.0f));
+            g.drawText("empty pad", text, juce::Justification::centred, true);
+            continue;
+        }
+        const auto& def = palette.slotDef(step.slot);
+        g.setFont(font(15.0f, true));
+        g.drawText(utf8(def.label.data()), text.removeFromTop(20.0f), juce::Justification::centredLeft, true);
+        if (text.getWidth() > 30.0f) {
+            g.setFont(font(10.0f));
+            g.setColour(Colours::text.withAlpha(0.8f));
+            g.drawText(juce::String(palette.chordName(step.slot, step.variation)), text.removeFromTop(14.0f),
+                       juce::Justification::centredLeft, true);
+            g.drawText("var " + juce::String(step.variation + 1), text, juce::Justification::centredLeft, true);
+        }
+    }
+
+    // Playhead.
+    if (shownBeat >= 0.0 && !shown.empty()) {
+        g.setColour(Colours::accent);
+        const float x = xForBeat(shownBeat);
+        g.fillRect(x - 1.0f, area.getY() + 1.0f, 2.0f, area.getHeight() - 2.0f);
+    }
+
+    // Where a dragged pad or step would go.
+    if (dropIndex >= 0) {
+        const float x = xForBeat(shown.startBeat(dropIndex));
+        g.setColour(Colours::accent);
+        g.fillRoundedRectangle(x - 2.0f, area.getY() + 1.0f, 4.0f, area.getHeight() - 2.0f, 2.0f);
+    }
+}
+
+void SequenceLane::mouseMove(const juce::MouseEvent& e) {
+    const int index = stepAtX(e.position.x);
+    setMouseCursor(onResizeEdge(index, e.position) ? juce::MouseCursor::LeftRightResizeCursor
+                   : index >= 0                      ? juce::MouseCursor::PointingHandCursor
+                                                     : juce::MouseCursor::NormalCursor);
+}
+
+void SequenceLane::mouseExit(const juce::MouseEvent&) { setMouseCursor(juce::MouseCursor::NormalCursor); }
+
+void SequenceLane::mouseDown(const juce::MouseEvent& e) {
+    drag = Drag::None;
+    const int index = stepAtX(e.position.x);
+    if (e.mods.isPopupMenu()) {
+        if (index >= 0) selected = index;
+        repaint();
+        showMenu(index);
+        return;
+    }
+    selected = index;
+    dragIndex = index;
+    if (index >= 0 && onResizeEdge(index, e.position)) {
+        drag = Drag::Resize;
+    } else if (index >= 0) {
+        // Hear the chord while the mouse is down.
+        const auto& step = shown.step(index);
+        if (!step.isRest() && !palette.isEmpty(step.slot) && !jazz.isSequencePlaying()) {
+            jazz.auditionChord(step.slot, step.variation);
+            auditioning = true;
+        }
+    }
+    repaint();
+}
+
+void SequenceLane::mouseDrag(const juce::MouseEvent& e) {
+    if (dragIndex < 0 || dragIndex >= shown.size()) return;
+    if (drag == Drag::Resize) {
+        const double beat = (e.position.x - laneArea().getX()) / laneArea().getWidth() * beatsShown();
+        const int beats = juce::jlimit(1, chordcore::kMaxStepBeats,
+                                       static_cast<int>(std::lround(beat - shown.startBeat(dragIndex))));
+        if (beats != shown.step(dragIndex).beats) {
+            const int index = dragIndex;
+            edit([index, beats](chordcore::Sequence& s) {
+                auto step = s.step(index);
+                step.beats = beats;
+                s.setStep(index, step);
+            });
+        }
+        return;
+    }
+    if (drag == Drag::None && e.getDistanceFromDragStart() < 6) return;
+    if (drag == Drag::None && auditioning) {
+        jazz.stopAudition();
+        auditioning = false;
+    }
+    drag = Drag::Move;
+    dropIndex = insertionIndexAtX(e.position.x);
+    repaint();
+}
+
+void SequenceLane::mouseUp(const juce::MouseEvent&) {
+    if (auditioning) jazz.stopAudition();
+    auditioning = false;
+    if (drag == Drag::Move && dropIndex >= 0 && dragIndex >= 0) {
+        // Dropping in the gap before or after itself leaves it where it is.
+        const int from = dragIndex;
+        const int to = dropIndex > from ? dropIndex - 1 : dropIndex;
+        if (to != from) {
+            edit([from, to](chordcore::Sequence& s) { s.move(from, to); });
+            selected = to;
+        }
+    }
+    drag = Drag::None;
+    dragIndex = -1;
+    dropIndex = -1;
+    repaint();
+}
+
+bool SequenceLane::isInterestedInDragSource(const SourceDetails& details) {
+    return details.description.toString().startsWith("slot:") && !shown.full();
+}
+
+void SequenceLane::itemDragEnter(const SourceDetails& details) { itemDragMove(details); }
+
+void SequenceLane::itemDragMove(const SourceDetails& details) {
+    const int index = insertionIndexAtX(details.localPosition.toFloat().x);
+    if (index != dropIndex) {
+        dropIndex = index;
+        repaint();
+    }
+}
+
+void SequenceLane::itemDragExit(const SourceDetails&) {
+    dropIndex = -1;
+    repaint();
+}
+
+void SequenceLane::itemDropped(const SourceDetails& details) {
+    const int slot = details.description.toString().fromFirstOccurrenceOf("slot:", false, false).getIntValue();
+    const int index = dropIndex >= 0 ? dropIndex : shown.size();
+    const int variation = jazz.engine().variation(slot);
+    dropIndex = -1;
+    edit([=](chordcore::Sequence& s) { s.insert(index, chordcore::SequenceStep::chord(slot, variation, kDefaultStepBeats)); });
+    selected = index;
+    repaint();
+}
+
+void SequenceLane::showMenu(int index) {
+    juce::PopupMenu menu;
+    if (index >= 0) {
+        const auto step = shown.step(index);
+        menu.addSectionHeader(stepName(step));
+
+        juce::PopupMenu lengths;
+        for (const auto& [beats, label] : std::initializer_list<std::pair<int, const char*>>{
+                 {1, "1 beat"}, {2, "2 beats"}, {3, "3 beats"}, {4, "1 bar"}, {6, "1.5 bars"}, {8, "2 bars"}, {16, "4 bars"}})
+            lengths.addItem(kLaneLength + beats, label, true, step.beats == beats);
+        menu.addSubMenu("Length", lengths);
+
+        if (!step.isRest() && !palette.isEmpty(step.slot)) {
+            juce::PopupMenu variations;
+            for (int v = 0; v < chordcore::kVariationsPerChord; ++v) {
+                const auto& chord = palette.chord(step.slot, v);
+                variations.addItem(kLaneVariation + v,
+                                   juce::String(v + 1) + ":  " + juce::String(palette.chordName(step.slot, v)) + "   (" +
+                                       utf8(chord.style.data()) + ")",
+                                   true, v == step.variation);
+            }
+            menu.addSubMenu("Variation", variations);
+            menu.addItem(kLaneRest, "Make it a rest");
+        }
+        menu.addItem(kLaneDuplicate, "Duplicate", !shown.full());
+        menu.addItem(kLaneDelete, "Delete");
+        menu.addSeparator();
+    }
+    menu.addItem(kLaneAddRest, "Add a rest at the end", !shown.full());
+    menu.addItem(kLaneClear, "Clear the sequence", !shown.empty());
+
+    juce::Component::SafePointer<SequenceLane> safe(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(this), [safe, index](int result) {
+        if (safe == nullptr || result == 0) return;
+        auto& lane = *safe;
+        if (result > kLaneLength && result <= kLaneLength + chordcore::kMaxStepBeats) {
+            lane.edit([index, result](chordcore::Sequence& s) {
+                auto step = s.step(index);
+                step.beats = result - kLaneLength;
+                s.setStep(index, step);
+            });
+        } else if (result >= kLaneVariation && result < kLaneVariation + chordcore::kVariationsPerChord) {
+            lane.edit([index, result](chordcore::Sequence& s) {
+                auto step = s.step(index);
+                step.variation = result - kLaneVariation;
+                s.setStep(index, step);
+            });
+        } else if (result == kLaneRest) {
+            lane.edit([index](chordcore::Sequence& s) { s.setStep(index, chordcore::SequenceStep::rest(s.step(index).beats)); });
+        } else if (result == kLaneDuplicate) {
+            lane.edit([index](chordcore::Sequence& s) { s.insert(index + 1, s.step(index)); });
+            lane.selected = index + 1;
+        } else if (result == kLaneDelete) {
+            lane.edit([index](chordcore::Sequence& s) { s.remove(index); });
+            lane.selected = -1;
+        } else if (result == kLaneAddRest) {
+            lane.edit([](chordcore::Sequence& s) { s.append(chordcore::SequenceStep::rest(kDefaultStepBeats)); });
+        } else if (result == kLaneClear) {
+            lane.edit([](chordcore::Sequence& s) { s.clear(); });
+            lane.selected = -1;
+        }
+        lane.repaint();
+    });
 }
 
 // ---------------------------------------------------------------------------------------------- ZoneKeyboard
@@ -595,7 +948,11 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
       jazz(p),
       uiPalette(p.paletteLayout(), p.voicingLibrary(), p.currentKeyIndex()),
       voicingPreview(p.outputKeyboard, juce::KeyboardComponentBase::horizontalKeyboard),
-      triggerKeyboard(p.inputKeyboard, p.engine()) {
+      triggerKeyboard(p.inputKeyboard, p.engine()),
+      takeClip({"take", "No take yet", "Press Record and play: the take appears here.",
+                [&p] { return p.collectTake(); }, [&p] { p.clearTake(); }}),
+      sequenceClip({"sequence", "No sequence", "Build a progression in the lane: it can be dragged out from here.",
+                    [&p] { return p.sequenceAsTake(); }, [&p] { p.setSequence({}); }}) {
     title.setText("JAZZSTER", juce::dontSendNotification);
     title.setFont(font(22.0f, true));
     title.setColour(juce::Label::textColourId, Colours::accent);
@@ -734,6 +1091,22 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
     canvas.addAndMakeVisible(recordButton);
     canvas.addAndMakeVisible(takeClip);
 
+    // Chord sequence: play/capture switches, the lane, and the clip to drag out.
+    styleButton(playButton);
+    playButton.setTooltip("Loop the sequence. While your DAW plays, it follows the song from bar 1.");
+    playButton.onClick = [this] {
+        jazz.setSequencePlaying(!jazz.isSequencePlaying());
+        timerCallback();
+    };
+    canvas.addAndMakeVisible(playButton);
+    styleButton(captureButton);
+    captureButton.setClickingTogglesState(true);
+    captureButton.setTooltip("While on, every chord you play (pads or trigger keys) is added to the end of the sequence");
+    captureButton.onClick = [this] { capturedSerial = jazz.engine().lastPlayedChord().serial; };
+    canvas.addAndMakeVisible(captureButton);
+    canvas.addAndMakeVisible(sequenceLane);
+    canvas.addAndMakeVisible(sequenceClip);
+
     canvas.onPaint = [this](juce::Graphics& g) { paintCanvas(g); };
     addAndMakeVisible(canvas);
     layoutCanvas();
@@ -751,6 +1124,7 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
 
 JazzsterEditor::~JazzsterEditor() {
     stopTimer();
+    jazz.stopAudition();
     jazz.engine().armLearn(-1);
 }
 
@@ -782,6 +1156,7 @@ void JazzsterEditor::paintCanvas(juce::Graphics& g) {
     caption(g, "VOICING", kMargin, kVoicingCaptionY);
     caption(g, "TRIGGER KEYBOARD", kMargin, kTriggerCaptionY);
     caption(g, "RECORD MIDI", kRecordX, kModulationCaptionY);
+    caption(g, "CHORD SEQUENCE", kMargin, kSequenceCaptionY);
 }
 
 void JazzsterEditor::layoutCanvas() {
@@ -842,6 +1217,12 @@ void JazzsterEditor::layoutCanvas() {
     recordButton.setBounds(kRecordX, kModulationCardsY + 2, 86, kModulationCardsH - 4);
     takeClip.setBounds(recordButton.getRight() + 8, kModulationCardsY, kWidth - kMargin - recordButton.getRight() - 8,
                        kModulationCardsH);
+
+    // Chord sequence: switches | lane | clip (lined up with the take above it).
+    playButton.setBounds(kMargin, kSequenceY + 2, 86, 28);
+    captureButton.setBounds(kMargin, kSequenceY + kSequenceH - 30, 86, 28);
+    sequenceClip.setBounds(takeClip.getX(), kSequenceY + 6, takeClip.getWidth(), kSequenceH - 12);
+    sequenceLane.setBounds(playButton.getRight() + 10, kSequenceY, sequenceClip.getX() - playButton.getRight() - 22, kSequenceH);
 
     voicingPreview.setBounds(kMargin, kVoicingY, kWidth - 2 * kMargin, 46);
     voicingPreview.setKeyWidth(static_cast<float>(voicingPreview.getWidth()) / 40.0f);  // 68 notes = 40 white keys
@@ -1062,6 +1443,35 @@ void JazzsterEditor::updateRecording() {
     takeClip.update(take, recording);
 }
 
+void JazzsterEditor::updateSequence() {
+    const auto& sequence = jazz.sequence();
+
+    // Capture: add each chord played by hand since the last refresh (the newest one, if several).
+    const auto played = jazz.engine().lastPlayedChord();
+    if (captureButton.getToggleState() && played.serial != capturedSerial && played.slot >= 0 && !jazz.isSequencePlaying() &&
+        !sequence.full()) {
+        auto captured = sequence;
+        captured.append(chordcore::SequenceStep::chord(played.slot, played.variation, 4));
+        jazz.setSequence(captured);
+    }
+    capturedSerial = played.serial;
+
+    const bool playing = jazz.isSequencePlaying();
+    playButton.setEnabled(playing || !sequence.empty());
+    playButton.setButtonText(juce::String::fromUTF8(playing ? "\xe2\x96\xa0  Stop" : "\xe2\x96\xb6  Play"));
+    playButton.setColour(juce::TextButton::buttonColourId, playing ? Colours::accent.darker(0.3f) : Colours::panel.brighter(0.15f));
+    captureButton.setEnabled(!playing);
+
+    sequenceLane.update(uiPaletteVersion * 100 + jazz.currentKeyIndex());
+
+    // The clip shows the exported MIDI; re-render only when the sequence or palette changes.
+    const int clipVersion = (jazz.sequenceVersion() * 1000 + uiPaletteVersion) * 100 + jazz.currentKeyIndex();
+    if (clipVersion != shownClipVersion) {
+        shownClipVersion = clipVersion;
+        sequenceClip.update(jazz.sequenceAsTake(), false);
+    }
+}
+
 void JazzsterEditor::timerCallback() {
     if (jazz.paletteVersion() != uiPaletteVersion) {
         uiPaletteVersion = jazz.paletteVersion();
@@ -1110,6 +1520,7 @@ void JazzsterEditor::timerCallback() {
     }
     hintLabel.setText(mappingHint(), juce::dontSendNotification);
     updateRecording();
+    updateSequence();
     updateModulations(current >= 0 && !uiPalette.isEmpty(current) ? current : -1);
 
     if (current < 0 || uiPalette.isEmpty(current)) {

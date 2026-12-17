@@ -1,6 +1,7 @@
 #pragma once
 
 #include "chordcore/Palette.h"
+#include "chordcore/Sequence.h"
 #include "chordcore/TripleBuffer.h"
 
 #include <array>
@@ -73,6 +74,10 @@ public:
     static constexpr int kFirstSlotNote = 36;  // default layout
     static constexpr int kFirstVariationNote = kFirstSlotNote + kNumSlots;
     static constexpr int kMaxPending = 512;
+    /** The held-chord voice the chord sequence plays on, after the 128 key voices. */
+    static constexpr int kSequenceVoice = 128;
+    /** MIDI channel (0-based) of the sequence's notes. */
+    static constexpr int kSequenceChannel = 0;
 
     ChordEngine();
 
@@ -115,7 +120,23 @@ public:
     bool isSlotHeld(int slot) const;
 
     /** Processes one block. `input` must be sorted by samplePos. Output is appended to `out`. */
-    void process(const MidiEvent* input, int numInput, int numSamples, EventList& out);
+    void process(const MidiEvent* input, int numInput, int numSamples, EventList& out) {
+        process(input, numInput, nullptr, 0, numSamples, out);
+    }
+    /**
+     * Same, with the chord sequence's changes for this block (sorted by samplePos), which play on their own
+     * voice: each cue ends the previous sequence chord and starts its own, with the step's variation.
+     */
+    void process(const MidiEvent* input, int numInput, const SequenceCue* cues, int numCues, int numSamples,
+                 EventList& out);
+
+    /** The last chord started from a key or pad (not by the sequence). `serial` goes up by one per chord. */
+    struct PlayedChord {
+        int serial = 0;
+        int slot = -1;
+        int variation = 0;
+    };
+    PlayedChord lastPlayedChord() const;
 
 private:
     struct HeldChord {
@@ -136,7 +157,9 @@ private:
     };
 
     void handle(const MidiEvent& e, int pos, EventList& out);
-    void startChord(int triggerNote, int slot, int channel, int inputVelocity, int pos, EventList& out);
+    /** `variation` < 0: the slot's current variation (or the mod wheel's). */
+    void startChord(int triggerNote, int slot, int variation, int channel, int inputVelocity, int pos, EventList& out);
+    void playCue(const SequenceCue& cue, int pos, EventList& out);
     void revoice(int triggerNote, int pos, EventList& out);
     void revoiceSlot(int slot, int pos, EventList& out);
     void releaseChord(int triggerNote, int pos, EventList& out);
@@ -164,12 +187,13 @@ private:
     std::atomic<int> revoiceRequest_{-1};
     std::atomic<int> currentSlot_{-1};
     std::atomic<std::uint32_t> heldMask_{0};
+    std::atomic<std::uint32_t> lastPlayed_{0};  // serial << 16 | (slot + 1) << 8 | variation
 
     int wheelVariation_ = 0;
     bool wheelTouched_ = false;
     bool nextAlternateDown_ = false;
 
-    std::array<HeldChord, 128> held_{};  // indexed by trigger note
+    std::array<HeldChord, 129> held_{};  // indexed by trigger note; the last one is the sequence's
     std::array<Pending, kMaxPending> pending_{};
     int numPending_ = 0;  // sorted by time
 
