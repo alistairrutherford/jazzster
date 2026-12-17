@@ -544,8 +544,8 @@ int main(int argc, char** argv) {
         out.truncate();
         check(file.writeTo(out), "wrote render.mid");
     }
-    auto snapshot = [&](juce::AudioProcessorEditor& editor, const juce::String& name) {
-        const auto image = editor.createComponentSnapshot(editor.getLocalBounds(), true, 1.0f);
+    auto snapshot = [&](juce::AudioProcessorEditor& editor, const juce::String& name, float scale = 1.0f) {
+        const auto image = editor.createComponentSnapshot(editor.getLocalBounds(), true, scale);
         juce::PNGImageFormat png;
         juce::FileOutputStream out(outDir.getChildFile(name));
         out.setPosition(0);
@@ -578,6 +578,39 @@ int main(int argc, char** argv) {
         restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
         std::unique_ptr<juce::AudioProcessorEditor> reopened(restored.createEditor());
         check(reopened->getWidth() == editor->getWidth(), "the editor reopens at the saved size");
+    }
+
+    // ---- The README's screenshot: a clean session with a progression in the lane, a recorded take, and a chord
+    // held by hand. Written at 2x for high-resolution screens.
+    {
+        auto shotOwner = makeProcessor();  // no host: 120 bpm
+        auto& shot = *shotOwner;
+        shot.setPlayConfigDetails(0, 2, kRate, kBlock);
+        setParam(shot, ParamIDs::cascade, 90.0f);
+        shot.prepareToPlay(kRate, kBlock);
+        chordcore::Sequence progression;
+        for (const int slot : {1, 4, 0, 5}) progression.append(chordcore::SequenceStep::chord(slot, 0, 4));  // ii V I vi
+        shot.setSequence(progression);
+
+        auto run = [&](int blocks, juce::MidiBuffer midi = {}) {
+            for (int b = 0; b < blocks; ++b) {
+                juce::AudioBuffer<float> buffer(2, kBlock);
+                shot.processBlock(buffer, midi);
+                midi.clear();
+            }
+        };
+        shot.startRecording();
+        shot.setSequencePlaying(true);
+        run(16 * 24000 / kBlock);  // once through: 16 beats at 120 bpm
+        shot.setSequencePlaying(false);
+        shot.stopRecording();
+        run(4);
+
+        juce::MidiBuffer press;  // hold the V by hand
+        press.addEvent(juce::MidiMessage::noteOn(1, shot.engine().slotNote(4), 0.8f), 0);
+        run(60, press);
+        std::unique_ptr<juce::AudioProcessorEditor> editor(shot.createEditor());
+        snapshot(*editor, "screenshot.png", 2.0f);
     }
 
     std::cout << (failures == 0 ? "ALL CHECKS PASSED" : "SOME CHECKS FAILED") << "\n";

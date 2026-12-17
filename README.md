@@ -1,98 +1,79 @@
 # Jazzster
 
-A playable jazz-chord instrument plugin (VST3 / AU / Standalone). Each key plays a full, voiced jazz chord in the
-key you choose. See [PLAN.md](PLAN.md) for the full roadmap.
+**A jazz-chord instrument plugin.** Every key plays a full, voiced jazz chord in the key you choose: rich
+voicings, rolled like a pianist's hands, with chord substitutions and key changes one pad away. Build
+progressions, hear them through the built-in piano, and drag them into your DAW as MIDI.
 
-## Status: milestone 6 (chord-sequence lane)
+VST3, AU and a standalone app, for macOS.
 
-- 22-pad chord palette per key: 7 diatonic, 4 borrowed, 7 colour and 4 secondary-dominant chords.
-- 4 voicing variations per chord, all placed around middle C so any chord can follow any other.
-- **Cascade** (roll/strum) with **Direction** (up, down, or alternate like a strum) and **Curve** (the roll
-  speeds up or slows down). **Humanize** (performed timing and velocity) and **Touch** (velocity sensitivity).
-- **Variations:** click a pad's dots, use the < > arrows, the variation keys, or the **mod wheel** (4 zones;
-  moving it re-voices a held chord). Changing a held chord's variation re-voices it.
-- **Edit the palette:** right-click a pad to change its chord (any of 12 roots x 11 chord types), pick which
-  voicing each variation uses, move it up or down an octave, make it softer or louder, restore it, or clear it.
-  Click an empty pad to add a chord. Drag a pad onto another to swap them.
-- **Presets:** 4 factory presets (Standard, Evans Ballad, Neo-Soul, Modal Quartal). **Save** stores the palette,
-  voicing choices, key and playing controls as a `.jazzster` file in
-  `~/Library/Application Support/Jazzster/Presets`. The preset name shows `*` once you change something.
-- **Suggested key changes:** play a chord and up to 4 cards show keys it leads to (the chord is the V of the
-  new key, a tritone sub into it, or a pivot chord it shares). Click a card to change key.
-- **Settings menu:** put the chords from C1, C2 or C3, reset variations, restore the standard palette, and load,
-  export or drop a **voicing library** (JSON). A loaded library is saved with your project.
-- **Learn keys** moves any chord to any key: click a pad, then press a key. The map, palette and variations are
-  saved with your project.
-- **Record MIDI:** press **Record**, play, press **Stop**. The take appears as a small piano roll: **drag it into
-  your DAW** to drop it in as a MIDI clip, or click it to save a `.mid` file or clear it. Recording captures
-  exactly what Jazzster plays (chords, cascades, pass-through notes, pedal). While the host is playing, the take
-  follows its tempo and keeps its place in the bar; otherwise it starts at the first note. Takes are rounded up
-  to whole bars.
-- **Chord sequence:** build a progression under the key-change cards. **Drag pads onto the lane**, or turn on
-  **Capture** and play: each chord you play (pads or trigger keys) is added at the end. Click a step to hear it,
-  drag it to move it, drag its right edge to change its length (whole beats), and right-click for length,
-  variation, rest, duplicate and delete. **Play** loops it: while your DAW plays, it follows the song from bar 1;
-  with the DAW stopped, it runs from the first step at the DAW's tempo. Steps point at pads, so the progression
-  follows the palette: change the key and it transposes. The clip on the right is the sequence as **quantised
-  block chords**: drag it into the DAW or click it to save a `.mid` file. The sequence is saved with your
-  project, not in presets.
-- **Resizable window:** drag the bottom-right corner (60% to 200%). The size is saved with your project.
-- **Host-safe:** no memory allocation on the audio thread, and no stuck notes. That holds when keys are remapped
-  mid-chord, when the same key arrives from the host and the UI at once, and when the plugin is bypassed while
-  chords are held. Damaged saved state loads safely.
-- A built-in synthesised piano with reverb, plus MIDI out for DAWs that can record a plugin's MIDI. In DAWs that
-  can't (e.g. Ableton Live), use Record and drag the take into a MIDI track.
-- The built-in voicings are still a **generated starter set**: textbook jazz shapes with humanised velocity and
-  timing. Record your own with the voicing tool below and load them from the Settings menu.
+<p align="center">
+  <img src="docs/screenshot.png" alt="Jazzster: a palette of 22 chord pads, playing controls, suggested key changes, a recorded take and a ii-V-I-vi chord sequence" width="900">
+</p>
 
-## Recording your own voicings
+## Features
 
-`jazzster_voicings` turns a MIDI recording of a pianist into a voicing library:
+### Play
+- **22 chord pads per key:** 7 diatonic chords, 4 borrowed chords, 7 colour chords (6/9, 11ths, #11, sus) and
+  4 secondary dominants, including the tritone sub. Choose any of the 12 major keys.
+- **4 voicings per chord:** shells, rootless voicings, open spreads, fourths and upper structures, all placed
+  around middle C so any chord leads smoothly into any other. Choose one with the pad's dots, the < > arrows, the
+  variation keys or the mod wheel.
+- **Cascade:** roll each chord like a strum, up, down or alternating, over up to 600 ms. A curve makes the roll
+  speed up or slow down.
+- **Humanize and Touch:** performed timing and velocity in every voicing, and as much or as little velocity
+  sensitivity as you like.
+- **Melody over chords:** keys outside the chord zone play the piano directly.
+- **Built-in piano** with room reverb, plus MIDI out for DAWs that record a plugin's MIDI.
 
-```bash
-V=build/plugin/tools/jazzster_voicings_artefacts/Release/jazzster_voicings
-```
+### Shape your palette
+- **Edit any pad:** right-click it to choose its chord (12 roots × 11 chord types), choose which voicing each
+  variation uses, move it up or down an octave, or make it softer or louder. Drag one pad onto another to swap them.
+- **Learn keys:** click a pad, press any key, and that chord moves there.
+- **Presets:** 4 factory palettes (Standard, Evans Ballad, Neo-Soul, Modal Quartal), and your own.
+- **Your own voicings:** record yourself playing, turn the recording into a voicing library with the included
+  tool, and load it from the Settings menu (see [docs/voicings.md](docs/voicings.md)).
 
-1. Write a take sheet, then edit the names and styles to match what you'll play:
+### Write
+- **Suggested key changes:** play a chord and Jazzster shows the keys it can lead to: as the V of a new key, as a
+  tritone sub, or as a pivot chord. Click one to change key.
+- **Chord sequence:** drag pads onto the lane to build a progression, or turn on **Capture** and just play. Click
+  a step to hear it, drag to reorder, drag an edge to change its length, right-click for more. **Play** loops it,
+  following your DAW's song position while it plays. Change the key and the whole progression transposes.
+- **Record MIDI:** press **Record** and play. The take follows your DAW's tempo and bars.
+- **Drag to your DAW:** the take and the sequence both appear as small piano rolls. Drag either into an arrangement
+  to drop it in as a MIDI clip, or click it to save a `.mid` file. This works in Ableton Live too, which doesn't
+  record MIDI from plugins.
 
-   ```bash
-   $V template takes.txt
-   ```
+### Built for the studio
+- **Resizable window**, 60% to 200%. The window size, palette, key map, sequence and voicing library are all saved
+  with your project.
+- **Real-time safe:** no memory allocation on the audio thread, no stuck notes (even when keys are remapped
+  mid-chord or the plugin is bypassed while chords are held), and damaged saved state loads safely.
+- **Light on CPU:** about 3.4% of one core at 48 kHz on an Apple M3.
+- **Validated** with pluginval at its strictest level (10) and Apple's `auval`.
 
-   Each line is `<family> <root> <name> | <style>`, e.g. `13 G 13 | Shell + 3-13-9`. Families: maj7 6/9 maj7#11
-   m7 m11 9 13 7b9 7alt sus m7b5. Any root works; voicings are stored relative to it.
-2. Record the chords in the sheet's order into a MIDI file, lifting every key between chords. The pedal is
-   ignored. Per-note velocity and timing spread are kept.
-3. Import the recording. Recorded families replace the generated ones; add `--append` to keep both, or
-   `--base lib.json` to build on an earlier library:
+## Quick start
 
-   ```bash
-   $V import session.mid takes.txt my-voicings.json --name "My voicings"
-   ```
+1. Build and install the plugin (below), then rescan plugins in your DAW.
+2. Put **Jazzster** on an instrument track and pick a key.
+3. Play C2 to A3: each key is a chord. A#3 to C#4 pick the voicing of the chord you're holding.
+4. Drag a few pads onto the chord sequence, press **Play**, then drag the clip on the right into your arrangement.
 
-4. Check how smoothly the voicings lead into the rest of the palette (the furthest ones are listed):
-
-   ```bash
-   $V check my-voicings.json
-   ```
-
-5. In the plugin, open **Settings > Load voicing library...** and choose the file.
-
-`$V export-builtin builtin.json` writes the generated set in the same format, to edit by hand.
-
-## Keyboard layout (default)
+## Default keyboard layout
 
 | Notes | What they do |
 |---|---|
-| C2 - A#2 (36-46) | Row 1 pads: I ii iii IV V vi viiø, then bIII bVI bVII bvii |
-| B2 - A3 (47-57) | Row 2 pads: I6/9 ii11 iii11 IVmaj7#11 Vsus VI11 VII7b9, then V7/V V7/vi V7/ii subV |
-| A#3 - C#4 (58-61) | Choose variation 1-4 of the current chord (re-voices it while held) |
-| Mod wheel | 4 zones choose variation 1-4 (can be switched off) |
-| Everything else | Plays the piano directly, e.g. a melody over the chords |
+| C2 to A#2 (36-46) | Top row of pads: I ii iii IV V vi viiø, then bIII bVI bVII bvii |
+| B2 to A3 (47-57) | Bottom row: the colour chords, then V7/V V7/vi V7/ii subV |
+| A#3 to C#4 (58-61) | Voicing 1 to 4 of the current chord (re-voices it while held) |
+| Mod wheel | 4 zones pick voicing 1 to 4 (can be switched off) |
+| Everything else | Plays the piano directly |
 
-## Build (macOS)
+The chords can start at C1, C2 or C3 (Settings menu), and Learn keys moves any chord to any key.
 
-Needs Xcode. CMake and Ninja live in a project-local virtualenv:
+## Build and install (macOS)
+
+You need Xcode and [uv](https://docs.astral.sh/uv/). CMake and Ninja go in a virtualenv inside the project:
 
 ```bash
 uv venv .venv && uv pip install --python .venv/bin/python cmake ninja
@@ -102,13 +83,8 @@ uv venv .venv && uv pip install --python .venv/bin/python cmake ninja
 export PATH="$PWD/.venv/bin:$PATH"
 ```
 
-Unit tests (chord engine only, builds fast):
-
-```bash
-cmake -S . -B build/tests -G Ninja -DJAZZSTER_BUILD_PLUGIN=OFF && cmake --build build/tests && ./build/tests/tests/chordcore_tests
-```
-
-Plugin (downloads JUCE on first configure; copies the AU and VST3 into `~/Library/Audio/Plug-Ins`):
+Build the plugin. The first configure downloads JUCE. The build copies the AU and VST3 into
+`~/Library/Audio/Plug-Ins`, where your DAWs find them:
 
 ```bash
 cmake -S . -B build/plugin -G Ninja -DCMAKE_BUILD_TYPE=Release -DJAZZSTER_BUILD_TESTS=OFF && cmake --build build/plugin
@@ -116,48 +92,55 @@ cmake -S . -B build/plugin -G Ninja -DCMAKE_BUILD_TYPE=Release -DJAZZSTER_BUILD_
 
 The standalone app is at `build/plugin/plugin/Jazzster_artefacts/Release/Standalone/Jazzster.app`.
 
-## Checks
+**Ableton Live:** open **Settings > Plug-Ins**. Under Plug-In Sources, turn on the VST3 system folders or Audio
+Units (or both), then press **Rescan**. Jazzster appears under **Plug-Ins** in the browser. After rebuilding,
+rescan again, or restart Live, to load the new build.
 
-Run these before a release. All of them pass on the current code.
+## Development
+
+The chord engine (`chordcore/`) is plain C++20 with no JUCE, and has its own fast-building tests:
+
+```bash
+cmake -S . -B build/tests -G Ninja -DJAZZSTER_BUILD_PLUGIN=OFF && cmake --build build/tests && ./build/tests/tests/chordcore_tests
+```
+
+Checks to run before a release:
 
 | Check | How |
 |---|---|
-| Unit tests (90) | `./build/tests/tests/chordcore_tests` |
-| Render + round trips | `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render` |
-| Real-time safety, CPU, robustness | `build/plugin/tools/jazzster_stress_artefacts/Release/jazzster_stress` (add `--quick` for a short run) |
+| Unit tests | `./build/tests/tests/chordcore_tests` |
+| Render and round trips | `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render` |
+| Real-time safety, CPU, robustness | `build/plugin/tools/jazzster_stress_artefacts/Release/jazzster_stress` (`--quick` for a short run) |
 | pluginval, strictness 10 | `pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/Jazzster.vst3` (and the `.component`) |
 | Apple's AU validation | `auval -v aumu Jzcp Jzst` |
 
-`jazzster_stress` plays dense random MIDI at 44.1 to 192 kHz with block sizes from 1 to 2048 samples, some of them
-changing every block, with a host transport that starts, stops, jumps and changes tempo. While it plays, a second
-thread edits the palette, presets, key map, voicing library, recording and chord sequence, as the UI would. It fails on any heap allocation on the audio thread, any note left sounding, or bad
-audio. It also measures CPU and checks bypass, 300 corrupt saved states and odd block layouts.
-For data races, build it with `-fsanitize=thread` in a separate build folder and run it with
-`JAZZSTER_STRESS_CHILD=1` (the allocation counter can't run under ThreadSanitizer).
+- `jazzster_render` plays the real processor offline. It checks the audio, MIDI, saved state, presets, voicing
+  libraries, recording and chord sequence, and writes WAV, MIDI and PNG files, including the screenshot above.
+- `jazzster_stress` plays dense random MIDI at 44.1 to 192 kHz with block sizes from 1 to 2048 samples, while a
+  host transport starts, stops and jumps and a second thread does everything the UI can. It fails on any heap
+  allocation on the audio thread, any stuck note or any bad audio.
 
-Measured on an M3: about 3.4% of one core at 48 kHz / 512 samples, and 6.7% at 96 kHz / 64 samples.
+### Layout
 
-## Release
+| Folder | What's in it |
+|---|---|
+| `chordcore/` | Music theory, voicing library, palette, key-change suggestions, real-time chord engine, take recorder and chord sequence |
+| `plugin/` | The JUCE plugin: processor, piano, editor, presets, library files, recording import and MIDI export |
+| `tests/` | Catch2 tests for `chordcore` |
+| `tools/` | The render, stress and voicing-library tools |
+| `docs/` | The voicing-library guide and the screenshot |
 
-Installer packaging (a signed, notarised macOS .pkg and a Windows installer) and CI (GitHub Actions on macOS and
-Windows) are parked for now and will come back before a public release. Until then, run the checks above locally.
+[PLAN.md](PLAN.md) has the design and roadmap.
 
-**Licensing:** JUCE 9 is dual-licensed (AGPLv3 or a commercial JUCE licence). Releasing Jazzster as closed-source
-needs a commercial JUCE licence; open-source under the AGPL does not.
+## Status
 
-## Layout
+Milestone 6 of the roadmap is done, and the plugin is fully playable. Still to come:
+- A recorded voicing library. The built-in voicings are a generated starter set: textbook shapes with humanised
+  timing and velocity.
+- Signed, notarised installers.
+- A Windows release. The code builds and passes pluginval on Windows, but there's no installer yet.
 
-- `chordcore/`: pure C++ music theory, voicing library, palette, key-change suggestions, real-time chord engine,
-  take recorder and chord sequence (no JUCE).
-- `plugin/`: the JUCE plugin: processor, synthesised piano, editor, presets, library files, recording import and
-  MIDI export.
-- `tests/`: Catch2 tests for chordcore.
-- `tools/render.cpp`: headless smoke test. It plays a ii-V-I-vi through the real processor, checks the audio and
-  MIDI out, the state, preset and voicing-library round trips, the recording import, and a take recorded against
-  a simulated host transport. It also plays a chord sequence and checks each chord lands on its sample. It writes
-  `render.wav`, `render.mid`, `take.mid`, `sequence.mid`, `editor.png` and `editor-large.png`
-  (the window at 150%). Run it with
-  `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render`.
-- `tools/voicings.cpp`: the voicing-library tool described above.
-- `tools/stress.cpp`, `tools/allochook.c`: the real-time and robustness checks (macOS only).
-# jazzster
+## Licence
+
+Jazzster is built on [JUCE](https://juce.com), which is dual-licensed: AGPLv3, or a commercial JUCE licence. Releasing
+Jazzster as closed-source needs a commercial JUCE licence; releasing it as open source under the AGPL doesn't.
