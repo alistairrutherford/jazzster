@@ -1,24 +1,26 @@
 juce_add_plugin(Jazzster
     PRODUCT_NAME                "Jazzster"
-    COMPANY_NAME                "Jazzster"
-    BUNDLE_ID                   "com.jazzster.jazzster"
+    COMPANY_NAME                "Alistair Rutherford"   # the vendor DAWs group plugins under
+    COMPANY_WEBSITE             "https://github.com/alistairrutherford/jazzster"
+    BUNDLE_ID                   "com.alistairrutherford.jazzster"
     VERSION                     ${PROJECT_VERSION}
+    # The plugin's identity: kept from 1.0, so projects that use Jazzster still find it.
     PLUGIN_MANUFACTURER_CODE    Jzst
     PLUGIN_CODE                 Jzcp
-    FORMATS                     AU VST3 Standalone
+    FORMATS                     VST3 Standalone
     IS_SYNTH                    TRUE
     NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           TRUE
     IS_MIDI_EFFECT              FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     COPY_PLUGIN_AFTER_BUILD     ${JAZZSTER_COPY_PLUGINS}
-    AU_MAIN_TYPE                kAudioUnitType_MusicDevice
     VST3_CATEGORIES             Instrument Synth
     MICROPHONE_PERMISSION_ENABLED FALSE)
 
 target_sources(Jazzster PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp
+    Source/InfoView.cpp
     Source/PianoSynth.cpp
     Source/LibraryIO.cpp
     Source/Presets.cpp

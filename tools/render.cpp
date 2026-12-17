@@ -566,8 +566,33 @@ int main(int argc, char** argv) {
         snapshot(*editor, "editor.png");
 
         // Resizing keeps the aspect ratio, and the size is saved with the project.
-        editor->setSize(1470, 1224);
-        check(std::abs(editor->getWidth() * 816 - editor->getHeight() * 980) < 980, "resizing keeps the aspect ratio");
+        // The help footer: every entry belongs to a control on screen, and pointing at each one shows it. With
+        // nothing pointed at, it shows where the chords are.
+        if (auto* jazzEditor = dynamic_cast<JazzsterEditor*>(editor.get())) {
+            std::vector<juce::Component*> all{jazzEditor};
+            for (std::size_t i = 0; i < all.size(); ++i)
+                for (auto* child : all[i]->getChildren()) all.push_back(child);
+            juce::StringArray unreached = InfoView::keys(), wrong;
+            for (auto* c : all) {
+                const auto key = c->getComponentID();
+                if (!InfoView::has(key) || !c->isVisible() || c->getWidth() < 4) continue;
+                const auto at = jazzEditor->getLocalPoint(c, c->getLocalBounds().getCentre());
+                if (jazzEditor->infoKeyAt(at) == key) unreached.removeString(key);
+                else wrong.addIfNotAlreadyThere(key);
+            }
+            check(unreached.isEmpty(), "pointing at each control shows its help" +
+                                           (unreached.isEmpty() ? juce::String()
+                                                                : " (missing: " + unreached.joinIntoString(", ") +
+                                                                      "; found something else for: " + wrong.joinIntoString(", ") + ")"));
+            check(jazzEditor->infoKeyAt({2, 2}).isEmpty() && jazzEditor->infoView().shownText().startsWith("Chords: "),
+                  "with nothing pointed at, the help footer shows where the chords are (" +
+                      jazzEditor->infoView().shownText() + ")");
+        } else {
+            check(false, "the editor is a JazzsterEditor");
+        }
+
+        editor->setSize(1470, 1305);
+        check(std::abs(editor->getWidth() * 870 - editor->getHeight() * 980) < 980, "resizing keeps the aspect ratio");
         check(std::abs(proc.editorScale() - 1.5f) < 0.01f, "the editor scale follows the window size");
         snapshot(*editor, "editor-large.png");
 
@@ -610,6 +635,13 @@ int main(int argc, char** argv) {
         press.addEvent(juce::MidiMessage::noteOn(1, shot.engine().slotNote(4), 0.8f), 0);
         run(60, press);
         std::unique_ptr<juce::AudioProcessorEditor> editor(shot.createEditor());
+        if (auto* jazzEditor = dynamic_cast<JazzsterEditor*>(editor.get())) {
+            // Point at the Cascade knob, so the help footer shows what it does.
+            for (auto* c : editor->getChildComponent(0)->getChildren())
+                if (c->getComponentID() == ParamIDs::cascade && dynamic_cast<juce::Slider*>(c) != nullptr)
+                    jazzEditor->showInfoAt(editor->getLocalPoint(c, c->getLocalBounds().getCentre()));
+            check(jazzEditor->infoView().shownTitle() == "Cascade", "pointing at Cascade shows its help");
+        }
         snapshot(*editor, "screenshot.png", 2.0f);
     }
 

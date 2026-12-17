@@ -4,7 +4,7 @@
 voicings, rolled like a pianist's hands, with chord substitutions and key changes one pad away. Build
 progressions, hear them through the built-in piano, and drag them into your DAW as MIDI.
 
-VST3, AU and a standalone app, for macOS.
+VST3 and a standalone app, for macOS.
 
 <p align="center">
   <img src="docs/screenshot.png" alt="Jazzster: a palette of 22 chord pads, playing controls, suggested key changes, a recorded take and a ii-V-I-vi chord sequence" width="900">
@@ -45,12 +45,14 @@ VST3, AU and a standalone app, for macOS.
   record MIDI from plugins.
 
 ### Built for the studio
+- **Help footer:** point at any control and the strip along the bottom says what it does and what its settings
+  mean. With nothing pointed at, it shows which keys play chords and pick voicings.
 - **Resizable window**, 60% to 200%. The window size, palette, key map, sequence and voicing library are all saved
   with your project.
 - **Real-time safe:** no memory allocation on the audio thread, no stuck notes (even when keys are remapped
   mid-chord or the plugin is bypassed while chords are held), and damaged saved state loads safely.
 - **Light on CPU:** about 3.4% of one core at 48 kHz on an Apple M3.
-- **Validated** with pluginval at its strictest level (10) and Apple's `auval`.
+- **Validated** with pluginval at its strictest level (10).
 
 ## Quick start
 
@@ -83,8 +85,8 @@ uv venv .venv && uv pip install --python .venv/bin/python cmake ninja
 export PATH="$PWD/.venv/bin:$PATH"
 ```
 
-Build the plugin. The first configure downloads JUCE. The build copies the AU and VST3 into
-`~/Library/Audio/Plug-Ins`, where your DAWs find them:
+Build the plugin. The first configure downloads JUCE. The build copies the VST3 into
+`~/Library/Audio/Plug-Ins/VST3`, where your DAWs find it:
 
 ```bash
 cmake -S . -B build/plugin -G Ninja -DCMAKE_BUILD_TYPE=Release -DJAZZSTER_BUILD_TESTS=OFF && cmake --build build/plugin
@@ -92,8 +94,8 @@ cmake -S . -B build/plugin -G Ninja -DCMAKE_BUILD_TYPE=Release -DJAZZSTER_BUILD_
 
 The standalone app is at `build/plugin/plugin/Jazzster_artefacts/Release/Standalone/Jazzster.app`.
 
-**Ableton Live:** open **Settings > Plug-Ins**. Under Plug-In Sources, turn on the VST3 system folders or Audio
-Units (or both), then press **Rescan**. Jazzster appears under **Plug-Ins** in the browser. After rebuilding,
+**Ableton Live:** open **Settings > Plug-Ins**. Under Plug-In Sources, turn on the VST3 system folders, then press
+**Rescan**. Jazzster appears in the browser under **Plug-Ins > VST3 > Alistair Rutherford**. After rebuilding,
 rescan again, or restart Live, to load the new build.
 
 ## Development
@@ -111,11 +113,10 @@ Checks to run before a release:
 | Unit tests | `./build/tests/tests/chordcore_tests` |
 | Render and round trips | `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render` |
 | Real-time safety, CPU, robustness | `build/plugin/tools/jazzster_stress_artefacts/Release/jazzster_stress` (`--quick` for a short run) |
-| pluginval, strictness 10 | `pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/Jazzster.vst3` (and the `.component`) |
-| Apple's AU validation | `auval -v aumu Jzcp Jzst` |
+| pluginval, strictness 10 | `pluginval --strictness-level 10 --validate ~/Library/Audio/Plug-Ins/VST3/Jazzster.vst3` |
 
 - `jazzster_render` plays the real processor offline. It checks the audio, MIDI, saved state, presets, voicing
-  libraries, recording and chord sequence, and writes WAV, MIDI and PNG files, including the screenshot above.
+  libraries, recording, chord sequence and help footer, and writes WAV, MIDI and PNG files, including the screenshot above.
 - `jazzster_stress` plays dense random MIDI at 44.1 to 192 kHz with block sizes from 1 to 2048 samples, while a
   host transport starts, stops and jumps and a second thread does everything the UI can. It fails on any heap
   allocation on the audio thread, any stuck note or any bad audio.

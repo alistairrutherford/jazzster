@@ -1,5 +1,6 @@
 #pragma once
 
+#include "InfoView.h"
 #include "PluginProcessor.h"
 
 #include <chordcore/Modulation.h>
@@ -220,6 +221,17 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override;
 
+    /** The help footer follows the mouse over every control (the editor listens to all of its children). */
+    void mouseEnter(const juce::MouseEvent&) override;
+    void mouseMove(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
+    /** The help footer's key for what is at a point of the editor (empty for nothing with help). */
+    juce::String infoKeyAt(juce::Point<int> editorPoint, juce::String* live = nullptr);
+    /** Shows the help for what is at a point of the editor (what pointing the mouse there does). */
+    void showInfoAt(juce::Point<int> editorPoint);
+    const InfoView& infoView() const { return info; }
+
     /** Applies an edit to the palette layout and refreshes the UI. */
     void editLayout(const std::function<void(chordcore::PaletteLayout&)>& edit);
     void swapSlots(int a, int b);
@@ -282,7 +294,7 @@ private:
 
     juce::MidiKeyboardComponent voicingPreview;
     ZoneKeyboard triggerKeyboard;
-    juce::Label hintLabel;
+    InfoView info;  // the help footer
 
     juce::TextButton recordButton;
     TakeClip takeClip;
@@ -294,7 +306,6 @@ private:
     int shownClipVersion = -1;
 
     std::unique_ptr<juce::FileChooser> fileChooser;
-    juce::TooltipWindow tooltipWindow{this, 700};
     std::array<int, chordcore::kNumSlots + 1> lastMapping{};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(JazzsterEditor)

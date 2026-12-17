@@ -162,6 +162,7 @@ DAW as a quantised MIDI clip.
 | M4 | Phases 6–7 polish | Full UI, record/export. **Done**: record button, drag-to-DAW take, resizable window. The optional chord-sequence lane followed in M6 |
 | M5 | Phase 8 | Releasable build. **Done** on macOS: pluginval 10, allocation/race/stress checks, tested loading in Live 12 (AU + VST3), CI ran green once on macOS and Windows (pluginval 10 on both). **Parked:** CI, installers, signing and notarisation. **Needs you:** hands-on tests in Logic/Cubase/Reaper/FL, and the JUCE licence choice |
 | M6 | Phase 9 | Chord-sequence lane: build a progression from the palette, play it in sync with the host, export it quantised. **Done**: tested here (unit, render, stress, pluginval, auval); not yet tried by hand in a DAW |
+| — | Housekeeping | Listed under the Alistair Rutherford vendor, like the other plugins; VST3 and Standalone only (the AU is dropped for now); a help footer (Info View) replaces tooltips. **Done** |
 
 ## 6. Open questions
 1. Will you record the voicings yourself, or should v1 use generated and humanised voicings only?

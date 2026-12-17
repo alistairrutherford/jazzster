@@ -14,7 +14,7 @@ endif()
 
 option(JAZZSTER_BUILD_PLUGIN "Build the JUCE plugin" ON)
 option(JAZZSTER_BUILD_TESTS  "Build the chordcore unit tests" ON)
-option(JAZZSTER_COPY_PLUGINS  "Install the built AU/VST3 into ~/Library/Audio/Plug-Ins after each build" ON)
+option(JAZZSTER_COPY_PLUGINS  "Install the built VST3 into ~/Library/Audio/Plug-Ins after each build" ON)
 
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)

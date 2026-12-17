@@ -5,6 +5,7 @@ target_sources(jazzster_render PRIVATE
     render.cpp
     ${PROJECT_SOURCE_DIR}/plugin/Source/PluginProcessor.cpp
     ${PROJECT_SOURCE_DIR}/plugin/Source/PluginEditor.cpp
+    ${PROJECT_SOURCE_DIR}/plugin/Source/InfoView.cpp
     ${PROJECT_SOURCE_DIR}/plugin/Source/PianoSynth.cpp
     ${PROJECT_SOURCE_DIR}/plugin/Source/LibraryIO.cpp
     ${PROJECT_SOURCE_DIR}/plugin/Source/Presets.cpp
@@ -56,6 +57,7 @@ if(APPLE)
         stress.cpp
         ${PROJECT_SOURCE_DIR}/plugin/Source/PluginProcessor.cpp
         ${PROJECT_SOURCE_DIR}/plugin/Source/PluginEditor.cpp
+    ${PROJECT_SOURCE_DIR}/plugin/Source/InfoView.cpp
         ${PROJECT_SOURCE_DIR}/plugin/Source/PianoSynth.cpp
         ${PROJECT_SOURCE_DIR}/plugin/Source/LibraryIO.cpp
         ${PROJECT_SOURCE_DIR}/plugin/Source/Presets.cpp

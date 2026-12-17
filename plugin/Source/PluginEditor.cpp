@@ -12,7 +12,7 @@ using chordcore::ChordEngine;
 using chordcore::SlotGroup;
 
 constexpr int kWidth = 980;
-constexpr int kHeight = 816;
+constexpr int kHeight = 870;
 constexpr int kMargin = 20;
 
 // Vertical layout.
@@ -28,6 +28,7 @@ constexpr int kVoicingCaptionY = 658;
 constexpr int kVoicingY = 674;
 constexpr int kTriggerCaptionY = 728;
 constexpr int kTriggerY = 744;
+constexpr int kInfoY = 804;  // the help footer, below the trigger keyboard
 constexpr int kRecordX = 730;  // record button and take, right of the key-change cards
 
 // Pad edit-menu item IDs.
@@ -959,32 +960,36 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
     canvas.addAndMakeVisible(title);
 
     styleCombo(presetBox);
-    presetBox.setTooltip("Presets: chords, voicings, key and playing controls");
+    presetBox.setComponentID("ui.preset");
     presetBox.onChange = [this] { choosePreset(); };
     canvas.addAndMakeVisible(presetBox);
     styleButton(savePresetButton);
+    savePresetButton.setComponentID("ui.save");
     savePresetButton.onClick = [this] { savePreset(); };
     canvas.addAndMakeVisible(savePresetButton);
     rebuildPresetList();
 
     keyLabel.setText("Key", juce::dontSendNotification);
+    keyLabel.setComponentID(ParamIDs::key);
     keyLabel.setColour(juce::Label::textColourId, Colours::muted);
     keyLabel.setJustificationType(juce::Justification::centredRight);
     canvas.addAndMakeVisible(keyLabel);
 
     keyBox.addItemList(p.parameters().getParameter(ParamIDs::key)->getAllValueStrings(), 1);
     styleCombo(keyBox);
+    keyBox.setComponentID(ParamIDs::key);
     canvas.addAndMakeVisible(keyBox);
     keyAttachment = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment>(
         p.parameters(), ParamIDs::key, keyBox);
 
     styleButton(settingsButton);
+    settingsButton.setComponentID("ui.settings");
     settingsButton.onClick = [this] { showSettingsMenu(); };
     canvas.addAndMakeVisible(settingsButton);
 
     styleButton(learnButton);
     learnButton.setClickingTogglesState(true);
-    learnButton.setTooltip("Click a pad, then press any key to move that chord to it");
+    learnButton.setComponentID("ui.learn");
     learnButton.onClick = [this] {
         if (!learnButton.getToggleState()) jazz.engine().armLearn(-1);
         timerCallback();
@@ -993,10 +998,12 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
 
     for (int s = 0; s < chordcore::kNumSlots; ++s) {
         pads[static_cast<std::size_t>(s)] = std::make_unique<SlotPad>(*this, p, uiPalette, s);
-        pads[static_cast<std::size_t>(s)]->setTooltip("Click to play. Right-click to edit. Drag onto another pad to swap.");
+        pads[static_cast<std::size_t>(s)]->setComponentID("display.pad");
         canvas.addAndMakeVisible(*pads[static_cast<std::size_t>(s)]);
     }
 
+    chordNameLabel.setComponentID("display.chord");
+    chordInfoLabel.setComponentID("display.chord");
     chordNameLabel.setFont(font(28.0f, true));
     chordNameLabel.setColour(juce::Label::textColourId, Colours::text);
     chordNameLabel.setJustificationType(juce::Justification::centred);
@@ -1011,6 +1018,8 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
         styleButton(*b);
         canvas.addAndMakeVisible(*b);
     }
+    prevVariation.setComponentID("ui.prevVariation");
+    nextVariation.setComponentID("ui.nextVariation");
     prevVariation.onClick = [this] { stepVariation(-1); };
     nextVariation.onClick = [this] { stepVariation(+1); };
 
@@ -1032,6 +1041,8 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
         k.attachment = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment>(
             p.parameters(), knobDefs[i].first, k.slider);
 
+        k.slider.setComponentID(knobDefs[i].first);
+        k.label.setComponentID(knobDefs[i].first);
         k.label.setText(knobDefs[i].second, juce::dontSendNotification);
         k.label.setJustificationType(juce::Justification::centred);
         k.label.setColour(juce::Label::textColourId, Colours::text);
@@ -1041,6 +1052,9 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
     knobs[1].slider.setDoubleClickReturnValue(true, 0.0);  // double-click Curve to reset it to even
 
     directionLabel.setText("Direction", juce::dontSendNotification);
+    directionLabel.setComponentID(ParamIDs::cascadeDirection);
+    directionBox.setComponentID(ParamIDs::cascadeDirection);
+    modWheelToggle.setComponentID(ParamIDs::modWheel);
     directionLabel.setFont(font(13.0f, true));
     directionLabel.setColour(juce::Label::textColourId, Colours::text);
     canvas.addAndMakeVisible(directionLabel);
@@ -1059,6 +1073,7 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
 
     for (auto& card : modulationCards) {
         card = std::make_unique<ModulationCard>(p);
+        card->setComponentID("display.keyChange");
         canvas.addAndMakeVisible(*card);
     }
     modulationHint.setFont(font(11.0f, true));
@@ -1071,29 +1086,29 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
     voicingPreview.setOctaveForMiddleC(4);
     canvas.addAndMakeVisible(voicingPreview);
 
+    voicingPreview.setComponentID("display.voicing");
+    triggerKeyboard.setComponentID("display.triggerKeyboard");
     triggerKeyboard.setAvailableRange(24, 96);
     triggerKeyboard.setColour(juce::MidiKeyboardComponent::keyDownOverlayColourId, Colours::accent.darker(0.3f));
     triggerKeyboard.setOctaveForMiddleC(4);
     canvas.addAndMakeVisible(triggerKeyboard);
 
-    hintLabel.setFont(font(12.0f));
-    hintLabel.setColour(juce::Label::textColourId, Colours::muted);
-    hintLabel.setJustificationType(juce::Justification::centred);
-    canvas.addAndMakeVisible(hintLabel);
+    canvas.addAndMakeVisible(info);
 
     styleButton(recordButton);
-    recordButton.setTooltip("Record what Jazzster plays. Recording follows the host's tempo and bars when it is playing.");
+    recordButton.setComponentID("ui.record");
     recordButton.onClick = [this] {
         if (jazz.isRecording()) jazz.stopRecording();
         else jazz.startRecording();
         timerCallback();
     };
     canvas.addAndMakeVisible(recordButton);
+    takeClip.setComponentID("display.take");
     canvas.addAndMakeVisible(takeClip);
 
     // Chord sequence: play/capture switches, the lane, and the clip to drag out.
     styleButton(playButton);
-    playButton.setTooltip("Loop the sequence. While your DAW plays, it follows the song from bar 1.");
+    playButton.setComponentID("ui.play");
     playButton.onClick = [this] {
         jazz.setSequencePlaying(!jazz.isSequencePlaying());
         timerCallback();
@@ -1101,14 +1116,17 @@ JazzsterEditor::JazzsterEditor(JazzsterProcessor& p)
     canvas.addAndMakeVisible(playButton);
     styleButton(captureButton);
     captureButton.setClickingTogglesState(true);
-    captureButton.setTooltip("While on, every chord you play (pads or trigger keys) is added to the end of the sequence");
+    captureButton.setComponentID("ui.capture");
     captureButton.onClick = [this] { capturedSerial = jazz.engine().lastPlayedChord().serial; };
     canvas.addAndMakeVisible(captureButton);
+    sequenceLane.setComponentID("display.sequence");
+    sequenceClip.setComponentID("display.sequenceClip");
     canvas.addAndMakeVisible(sequenceLane);
     canvas.addAndMakeVisible(sequenceClip);
 
     canvas.onPaint = [this](juce::Graphics& g) { paintCanvas(g); };
     addAndMakeVisible(canvas);
+    addMouseListener(this, true);  // hovering over any control updates the help footer
     layoutCanvas();
 
     // Resizable at a fixed aspect ratio: the canvas is laid out at design size and scaled as a whole.
@@ -1228,13 +1246,52 @@ void JazzsterEditor::layoutCanvas() {
     voicingPreview.setKeyWidth(static_cast<float>(voicingPreview.getWidth()) / 40.0f);  // 68 notes = 40 white keys
     triggerKeyboard.setBounds(kMargin, kTriggerY, kWidth - 2 * kMargin, 50);
     triggerKeyboard.setKeyWidth(static_cast<float>(triggerKeyboard.getWidth()) / 43.0f);  // C1..C7 = 43 white keys
-    hintLabel.setBounds(kMargin, kHeight - 20, kWidth - 2 * kMargin, 18);
+    info.setBounds(kMargin, kInfoY, kWidth - 2 * kMargin, InfoView::kStripHeight);
 }
 
 void JazzsterEditor::resized() {
     const float scale = static_cast<float>(getWidth()) / static_cast<float>(kWidth);
     canvas.setTransform(juce::AffineTransform::scale(scale));
     jazz.setEditorScale(scale);
+}
+
+juce::String JazzsterEditor::infoKeyAt(juce::Point<int> editorPoint, juce::String* live) {
+    // The innermost component under the point whose ID has an entry: a control, else what holds it (a slider's text
+    // box, a combo box's label). The voicing keyboard ignores the mouse, so it is found by its bounds.
+    const auto p = canvas.getLocalPoint(this, editorPoint);
+    auto* hit = canvas.getLocalBounds().contains(p) ? canvas.getComponentAt(p) : nullptr;  // (contains() needs a window)
+    if (hit == &canvas && voicingPreview.getBounds().contains(p)) hit = &voicingPreview;
+    for (auto* c = hit; c != nullptr && c != &canvas; c = c->getParentComponent()) {
+        const auto key = c->getComponentID();
+        if (!InfoView::has(key)) continue;
+        // Key-change cards and the clips describe themselves as they are now.
+        if (live != nullptr) {
+            *live = {};
+            if (key == "display.keyChange" || key == "display.take" || key == "display.sequenceClip")
+                if (auto* tip = dynamic_cast<juce::TooltipClient*>(c)) {
+                    const auto now = tip->getTooltip();
+                    *live = key == "display.keyChange" && now.isNotEmpty() ? now + ". Click to change to this key." : now;
+                }
+        }
+        return key;
+    }
+    return {};
+}
+
+void JazzsterEditor::mouseEnter(const juce::MouseEvent& e) { mouseMove(e); }
+void JazzsterEditor::mouseDrag(const juce::MouseEvent& e) { mouseMove(e); }
+
+void JazzsterEditor::mouseMove(const juce::MouseEvent& e) { showInfoAt(e.getEventRelativeTo(this).getPosition()); }
+
+void JazzsterEditor::showInfoAt(juce::Point<int> editorPoint) {
+    juce::String live;
+    const auto key = infoKeyAt(editorPoint, &live);
+    info.showKey(key, live);
+}
+
+void JazzsterEditor::mouseExit(const juce::MouseEvent& e) {
+    // Moving between children also sends exits: clear only on leaving the editor.
+    if (!getLocalBounds().contains(e.getEventRelativeTo(this).getPosition())) info.showKey({});
 }
 
 void JazzsterEditor::editLayout(const std::function<void(chordcore::PaletteLayout&)>& edit) {
@@ -1518,7 +1575,7 @@ void JazzsterEditor::timerCallback() {
         lastMapping = mapping;
         triggerKeyboard.repaint();
     }
-    hintLabel.setText(mappingHint(), juce::dontSendNotification);
+    info.setHint(mappingHint());
     updateRecording();
     updateSequence();
     updateModulations(current >= 0 && !uiPalette.isEmpty(current) ? current : -1);
