@@ -131,27 +131,9 @@ Measured on an M3: about 3.4% of one core at 48 kHz / 512 samples, and 6.7% at 9
 
 ## Release
 
-```bash
-scripts/package-macos.sh
-```
-
-This builds a universal (Apple silicon + Intel) release, then writes `dist/Jazzster-<version>-macOS.pkg` (installs
-the AU, VST3 and app for all users) and a `.zip` of the same bundles. Without signing identities the bundles are
-ad-hoc signed, which is fine on your own Mac but blocked by Gatekeeper on others. To sign and notarise, you need an
-Apple Developer account:
-
-```bash
-xcrun notarytool store-credentials jazzster-notary --apple-id <you@example.com> --team-id <TEAMID>
-```
-
-```bash
-DEVELOPER_ID_APP="Developer ID Application: <Name> (<TEAMID>)" DEVELOPER_ID_INSTALLER="Developer ID Installer: <Name> (<TEAMID>)" NOTARY_PROFILE=jazzster-notary scripts/package-macos.sh
-```
-
-**Windows:** `installer/windows/Jazzster.iss` (Inno Setup) installs the VST3 and the standalone app. The GitHub
-Actions workflow (`.github/workflows/build.yml`) builds and tests on macOS and Windows, runs pluginval at
-strictness 10, and uploads both installers. The Windows build hasn't been run yet: the first CI run will be its
-first compile.
+Installer packaging (a signed, notarised macOS .pkg and a Windows installer) is parked for now and will come back
+before a public release. The GitHub Actions workflow (`.github/workflows/build.yml`) builds and tests on macOS and
+Windows and runs pluginval at strictness 10 on every push.
 
 **Licensing:** JUCE 9 is dual-licensed (AGPLv3 or a commercial JUCE licence). Releasing Jazzster as closed-source
 needs a commercial JUCE licence; open-source under the AGPL does not.
@@ -170,5 +152,5 @@ needs a commercial JUCE licence; open-source under the AGPL does not.
   `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render`.
 - `tools/voicings.cpp`: the voicing-library tool described above.
 - `tools/stress.cpp`, `tools/allochook.c`: the real-time and robustness checks (macOS only).
-- `scripts/package-macos.sh`, `installer/windows/`, `.github/workflows/`: release packaging and CI.
+- `.github/workflows/`, `scripts/ci-run.ps1`: CI.
 # jazzster

@@ -130,7 +130,7 @@ Preset = Palette + UI state  (serialised via juce::ValueTree to plugin state + .
 ### Phase 8: Hardening and release
 - Test in Logic (AU), Ableton (VST3/AU), FL Studio, Cubase and Reaper: MIDI out, state recall, drag export, offline bounce.
 - pluginval at strictness 10. Check for CPU and allocations in the audio thread.
-- macOS code-signing and notarisation, Windows installer (Inno Setup), and licence or activation if it is sold.
+- macOS code-signing and notarisation, Windows installer (Inno Setup), and licence or activation if it is sold. (Parked: installers come back before a public release.)
 
 ---
 
@@ -142,7 +142,7 @@ Preset = Palette + UI state  (serialised via juce::ValueTree to plugin state + .
 | M2 | Phase 3 complete (cascade, velocity, variations) + basic grid UI | Feels like an instrument. **Done** |
 | M3 | Phases 2 (recorded library), 4, 5 | Feature parity on the core. **Done**, except the recording session itself: the import pipeline is built, the shipped voicings are still generated |
 | M4 | Phases 6–7 polish | Full UI, record/export. **Done**: record button, drag-to-DAW take, resizable window. Not done: the optional chord-sequence lane |
-| M5 | Phase 8 | Releasable build. **Done** on macOS: pluginval 10, allocation/race/stress checks, tested loading in Live 12 (AU + VST3), universal signed-ready .pkg. **Needs you:** Developer ID signing and notarisation, a first CI run for Windows, hands-on tests in Logic/Cubase/Reaper/FL, and the JUCE licence choice |
+| M5 | Phase 8 | Releasable build. **Done** on macOS: pluginval 10, allocation/race/stress checks, tested loading in Live 12 (AU + VST3), CI on macOS and Windows (pluginval 10 on both). **Parked:** installers, signing and notarisation. **Needs you:** hands-on tests in Logic/Cubase/Reaper/FL, and the JUCE licence choice |
 
 ## 6. Open questions
 1. Will you record the voicings yourself, or should v1 use generated and humanised voicings only?

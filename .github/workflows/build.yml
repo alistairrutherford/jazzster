@@ -1,6 +1,6 @@
-# Builds, tests and packages Jazzster on macOS and Windows.
-# macOS: unit tests, render/stress checks, pluginval (strictness 10) on AU and VST3, universal .pkg.
-# Windows: unit tests, render check, pluginval on the VST3, Inno Setup installer.
+# Builds and tests Jazzster on macOS and Windows. (Installer packaging is parked for now.)
+# macOS: unit tests, render/stress checks, pluginval (strictness 10) on AU and VST3.
+# Windows: unit tests, render check, pluginval on the VST3.
 name: Build
 
 on:
@@ -41,14 +41,6 @@ jobs:
             pluginval.app/Contents/MacOS/pluginval --strictness-level 10 --skip-gui-tests --validate-in-process --validate "$plugin"
           done
 
-      - name: Package (universal, ad-hoc signed)
-        run: scripts/package-macos.sh
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Jazzster-macOS
-          path: dist/*
-
   windows:
     runs-on: windows-latest
     steps:
@@ -63,7 +55,7 @@ jobs:
       - name: Build plugin and tools
         run: |
           cmake -S . -B build/plugin -DJAZZSTER_BUILD_TESTS=OFF -DJAZZSTER_COPY_PLUGINS=OFF
-          cmake --build build/plugin --config Release --target Jazzster_VST3 Jazzster_Standalone jazzster_render
+          cmake --build build/plugin --config Release --target Jazzster_VST3 jazzster_render
 
       - name: Render check
         shell: pwsh
@@ -76,14 +68,3 @@ jobs:
           Expand-Archive pluginval.zip -DestinationPath pluginval
           scripts/ci-run.ps1 -Title "pluginval" -Exe pluginval/pluginval.exe -ArgumentList `
             "--strictness-level 10 --skip-gui-tests --validate-in-process --validate build/plugin/plugin/Jazzster_artefacts/Release/VST3/Jazzster.vst3"
-
-      - name: Installer
-        shell: pwsh
-        run: |
-          $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(Jazzster VERSION ([0-9.]+)').Matches[0].Groups[1].Value
-          iscc "/DAppVersion=$version" "/DBuildDir=$PWD\build\plugin\plugin\Jazzster_artefacts\Release" "/O$PWD\dist" installer\windows\Jazzster.iss
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Jazzster-Windows
-          path: dist/*
