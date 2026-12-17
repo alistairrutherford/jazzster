@@ -131,9 +131,8 @@ Measured on an M3: about 3.4% of one core at 48 kHz / 512 samples, and 6.7% at 9
 
 ## Release
 
-Installer packaging (a signed, notarised macOS .pkg and a Windows installer) is parked for now and will come back
-before a public release. The GitHub Actions workflow (`.github/workflows/build.yml`) builds and tests on macOS and
-Windows and runs pluginval at strictness 10 on every push.
+Installer packaging (a signed, notarised macOS .pkg and a Windows installer) and CI (GitHub Actions on macOS and
+Windows) are parked for now and will come back before a public release. Until then, run the checks above locally.
 
 **Licensing:** JUCE 9 is dual-licensed (AGPLv3 or a commercial JUCE licence). Releasing Jazzster as closed-source
 needs a commercial JUCE licence; open-source under the AGPL does not.
@@ -152,5 +151,4 @@ needs a commercial JUCE licence; open-source under the AGPL does not.
   `build/plugin/tools/jazzster_render_artefacts/Release/jazzster_render build/render`.
 - `tools/voicings.cpp`: the voicing-library tool described above.
 - `tools/stress.cpp`, `tools/allochook.c`: the real-time and robustness checks (macOS only).
-- `.github/workflows/`, `scripts/ci-run.ps1`: CI.
 # jazzster
